@@ -22,6 +22,11 @@
     #menu button { font: inherit; font-size: 15px; padding: 10px; border: 0; border-radius: 8px;
       background: #3f6a3a; color: #fff; cursor: pointer; }
     #menu button:hover { background: #558a4e; }
+    #hotbar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); display: flex; gap: 6px;
+      pointer-events: none; font-size: 13px; color: #fff; }
+    #hotbar span { background: rgba(0, 0, 0, .5); padding: 6px 10px; border-radius: 6px; min-width: 60px; text-align: center; }
+    #hotbar span.key { min-width: 0; background: rgba(0, 0, 0, .3); }
+    #hotbar[hidden] { display: none; }
     #action { position: fixed; left: 50%; top: calc(50% + 22px); transform: translateX(-50%);
       color: #fff; font-size: 13px; text-shadow: 0 1px 3px #000; pointer-events: none; white-space: nowrap; }
   </style>
@@ -40,10 +45,12 @@
     Klik om rond te kijken<br />
     WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A/X: springen · B/Y: menu · hand bij de kat: aaien</small>
+    1 / 2 / 3: uit je inventory pakken · R: opbergen · met de bijl: klik = hakken<br />
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom</small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
+  <div id="hotbar"></div>
   <div id="menu" hidden>
     <b>Menu</b>
     <button data-action="resume">Verder spelen</button>
@@ -227,7 +234,8 @@
     const grabbables = [];
     function makeGrabbable(group, height) {
       group.traverse(m => { if (m.isMesh && m.material.emissive) m.material = m.material.clone(); });
-      const g = { obj: group, height, held: null, resting: true,
+      const g = { obj: group, height, held: null, resting: true, stored: false, name: '',
+                  restRotZ: 0, restLift: 0, grabDist: 0, handPos: null, handQuat: null,
                   vel: new THREE.Vector3(), lastPos: new THREE.Vector3(), highlighted: false, home: null };
       grabbables.push(g);
       scene.add(group);
@@ -286,6 +294,8 @@
     let seed = 42;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
+    const trees = [];             // per-tree data; trees[i] is instance i (and also its circle collider)
+    const TREE_HP = 5;            // axe hits to fell a tree
     let placed = 0, attempts = 0;
     while (placed < TREE_COUNT && attempts < 5000) {
       attempts++;
@@ -298,15 +308,18 @@
       if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
 
       const s = 0.8 + rand() * 0.8;
+      const rot = rand() * Math.PI;
       tmp.position.set(x, 0, z);
-      tmp.rotation.set(0, rand() * Math.PI, 0);
+      tmp.rotation.set(0, rot, 0);
       tmp.scale.set(s, s, s);
       tmp.updateMatrix();
       trunks.setMatrixAt(placed, tmp.matrix);
       crowns.setMatrixAt(placed, tmp.matrix);
       crownColor.setHSL(0.30 + rand() * 0.06, 0.4, 0.2 + rand() * 0.1);
       crowns.setColorAt(placed, crownColor);
-      circleColliders.push({ x, z, r: 0.22 * s });
+      const tree = { x, z, r: 0.22 * s, s, rot, i: placed, hp: TREE_HP, shake: 0, down: false };
+      circleColliders.push(tree);
+      trees.push(tree);
       placed++;
     }
     trunks.count = crowns.count = placed;
@@ -400,15 +413,16 @@
     const _p = new THREE.Vector3(), _q = new THREE.Vector3();
     const walls = boxColliders.filter(b => b.max.y > 2);
 
-    function grabCenter(g, out) {
-      return g.obj.getWorldPosition(out).add(_q.set(0, g.height / 2, 0));
+    function grabCenter(g, out) {              // middle of the object, in its own up direction
+      return g.obj.localToWorld(out.set(0, g.height / 2, 0));
     }
     function nearest(grip) {
       grip.getWorldPosition(_p);
-      let best = null, bestD = GRAB_DIST;
+      let best = null, bestScore = 1;           // score = distance / that object's grab reach
       for (const g of grabbables) {
-        const d = grabCenter(g, new THREE.Vector3()).distanceTo(_p);
-        if (d < bestD) { best = g; bestD = d; }
+        if (g.stored) continue;
+        const score = grabCenter(g, new THREE.Vector3()).distanceTo(_p) / (g.grabDist || GRAB_DIST);
+        if (score < bestScore) { best = g; bestScore = score; }
       }
       return best;
     }
@@ -416,7 +430,8 @@
       const g = nearest(grip);
       if (!g) return;
       if (g.held) g.held.userData.held = null;   // take it over from the other hand
-      grip.attach(g.obj);                        // keeps its world position/rotation
+      if (g.handQuat) { grip.add(g.obj); g.obj.position.copy(g.handPos); g.obj.quaternion.copy(g.handQuat); } // tools snap into your hand
+      else grip.attach(g.obj);                   // other things keep their world position/rotation
       g.held = grip; g.resting = false;
       g.obj.getWorldPosition(g.lastPos); g.vel.set(0, 0, 0);
       grip.userData.held = g;
@@ -441,9 +456,13 @@
       return b ? b.max.y : 0;
     }
     const _e = new THREE.Euler();
-    function standUpright(obj) {
-      _e.setFromQuaternion(obj.quaternion, 'YXZ');
-      obj.rotation.set(0, _e.y, 0, 'YXZ');
+    function restPose(g, obj, yaw) {           // how it lies on a surface: upright, or (axe) flat on its side
+      obj.rotation.set(0, yaw, g.restRotZ, 'YXZ');
+    }
+    function standUpright(g) {
+      _e.setFromQuaternion(g.obj.quaternion, 'YXZ');
+      restPose(g, g.obj, _e.y);
+      g.obj.position.y += g.restLift;
     }
 
     function updateGrabbables(dt) {
@@ -468,7 +487,7 @@
         const floor = supportHeight(o.x, o.z, prevBottom);
         if (o.y <= floor) {
           o.y = floor; g.vel.set(0, 0, 0); g.resting = true;
-          standUpright(g.obj);
+          standUpright(g);
         }
       }
     }
@@ -490,7 +509,8 @@
     // ---------- Desktop grabbing: aim with the screen centre ----------
     const AIM_TOLERANCE = 0.15;                 // metres between aim ray and object centre
     const REACH = 2.5, PLACE_REACH = 3.5;       // pick up within 2.5 m, put down within 3.5 m (floor in front of you)
-    const desktop = { hover: null, ghost: null, holdDist: 0.6, placeAt: null, catHover: false, petting: false };
+    const desktop = { hover: null, ghost: null, holdDist: 0.6, placeAt: null, catHover: false, petting: false,
+                      swing: 0, chopTarget: null };
     const PET_REACH = 1.8;
     function aimNearCat(hit) {                  // forgiving: aim ray passes close to the cat's back
       _p.copy(cat.obj.position).add(_n.set(0, 0.2, 0));
@@ -549,7 +569,8 @@
       release(camera);
       if (mode === 'place' && desktop.placeAt) {
         g.obj.position.copy(desktop.placeAt);
-        g.obj.rotation.set(0, dolly.rotation.y, 0);
+        g.obj.position.y += g.restLift;
+        restPose(g, g.obj, dolly.rotation.y);
         g.vel.set(0, 0, 0); g.resting = true;
       } else if (mode === 'throw') {
         camera.getWorldDirection(g.vel).multiplyScalar(5).add(_n.set(0, 1.5, 0));
@@ -561,7 +582,7 @@
 
     // Runs every frame on desktop: what are we looking at, and where would the held thing go?
     function updateDesktopAim() {
-      desktop.hover = null; desktop.placeAt = null; desktop.catHover = false;
+      desktop.hover = null; desktop.placeAt = null; desktop.catHover = false; desktop.chopTarget = null;
       let text = '';
       if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) {
         actionLabel.textContent = '';
@@ -576,7 +597,7 @@
           // forgiving aim: accept an object whose centre is close to the aim ray (and not behind a wall)
           let best = AIM_TOLERANCE;
           for (const cand of grabbables) {
-            if (cand.held) continue;
+            if (cand.held || cand.stored) continue;
             grabCenter(cand, _p);
             const along = _p.distanceTo(raycaster.ray.origin);
             if (along > REACH || (hit && along > hit.distance + 0.3)) continue;
@@ -589,6 +610,11 @@
           desktop.catHover = true;
           text = desktop.petting ? 'Prrrr…' : 'Muisknop vasthouden: aaien';
         }
+      } else if (held === axe) {
+        // the axe is a tool: click swings it; a trunk within reach gets chopped
+        desktop.chopTarget = (hit && hit.object === trunks && hit.distance <= CHOP_REACH) ? trees[hit.instanceId] : null;
+        desktop.ghost.visible = false;
+        text = (desktop.chopTarget ? 'Klik: hakken' : 'Klik: zwaaien') + ' · R: opbergen · Rechtsklik: gooien';
       } else {
         // can be put down on any upward-facing surface within reach
         if (hit && hit.face) {
@@ -598,7 +624,8 @@
         desktop.ghost.visible = !!desktop.placeAt;
         if (desktop.placeAt) {
           desktop.ghost.position.copy(desktop.placeAt);
-          desktop.ghost.rotation.set(0, dolly.rotation.y, 0);
+          desktop.ghost.position.y += held.restLift;
+          restPose(held, desktop.ghost, dolly.rotation.y);
         }
         text = (desktop.placeAt ? 'Klik: neerzetten' : 'Klik: laten vallen') + ' · Rechtsklik: gooien';
       }
@@ -609,7 +636,8 @@
       if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) return;
       const held = camera.userData.held;
       if (e.button === 0) {
-        if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
+        if (held === axe) desktopChop();
+        else if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
         else if (desktop.hover) desktopPickUp(desktop.hover);
         else if (desktop.catHover) desktop.petting = true;
       } else if (e.button === 2 && held) {
@@ -628,10 +656,13 @@
     renderer.xr.addEventListener('sessionstart', () => {
       hint.style.display = 'none';
       desktopLetGo('drop');               // don't carry a desktop-held object into VR
+      hotbar.hidden = true;
       actionLabel.textContent = '';
     });
     renderer.xr.addEventListener('sessionend', () => {
       if (menuOpen) closeMenu();
+      closeRing(false);
+      hotbar.hidden = false;
       camera.position.set(0, EYE_HEIGHT, 0);
       camera.rotation.set(pitch, 0, 0);
       hint.style.display = '';
@@ -890,8 +921,347 @@
       cat.tail.rotation.z = Math.sin(t * (petted ? 1.2 : walking ? 3 : 2)) * (petted ? 0.15 : 0.35);
     }
 
-    // ---------- Menu (desktop: M, VR: B or Y) ----------
-    // The Quest menu (≡) button is reserved by the system and never reaches WebXR pages, so B/Y open this menu.
+    // ---------- The axe ----------
+    const axeObj = new THREE.Group();
+    {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.62, 8),
+                                    new THREE.MeshLambertMaterial({ color: 0x9b6a3c }));
+      handle.position.y = 0.31;
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.022),
+                                  new THREE.MeshLambertMaterial({ color: 0x5c6066 }));
+      head.position.set(0.035, 0.57, 0);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.1, 0.024),
+                                  new THREE.MeshLambertMaterial({ color: 0xc9ced4 }));
+      edge.position.set(0.115, 0.57, 0);
+      axeObj.add(handle, head, edge);
+    }
+    const axe = makeGrabbable(axeObj, 0.62);
+    axe.name = 'Bijl';
+    axe.grabDist = 0.3;                         // long handle: easier to grab
+    axe.restRotZ = Math.PI / 2;                 // lies flat, blade up
+    axe.restLift = 0.045;
+    const AXE_HEAD = new THREE.Vector3(0.1, 0.57, 0);
+    // In the hand: handle along the grip's -Z (out of the thumb side of your fist), blade facing the knuckles (-Y).
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
+    axe.handQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(V(0, -1, 0), V(0, 0, -1), V(1, 0, 0)));
+    axe.handPos = V(0, 0, 0.15);                 // hold it 15 cm from the end
+    const ITEM_HAND_QUAT = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(V(1, 0, 0), V(0, 0, -1), V(0, 1, 0)));
+    const ITEM_HAND_POS = V(0, 0, -0.03);       // plant/candle stand on top of your fist
+    grabbables[0].name = 'Plant'; grabbables[1].name = 'Kaars';
+
+    // ---------- Inventory: 3 slots (+ whatever is in your hand) ----------
+    const inventory = [null, null, null];
+    const hotbar = document.getElementById('hotbar');
+
+    function detach(g) {
+      if (!g.held) return;
+      if (g.held === camera) dropGhost();
+      g.held.userData.held = null;
+      g.held = null;
+    }
+    function storeItem(g, slot) {
+      detach(g);
+      g.obj.removeFromParent();
+      g.stored = true; g.resting = true; g.vel.set(0, 0, 0);
+      inventory[slot] = g;
+      updateHotbar();
+    }
+    function putInHand(g, grip) {
+      grip.add(g.obj);
+      g.obj.position.copy(g.handPos || ITEM_HAND_POS);
+      g.obj.quaternion.copy(g.handQuat || ITEM_HAND_QUAT);
+      g.held = grip; g.resting = false; grip.userData.held = g;
+      g.obj.updateMatrixWorld(true);
+      g.obj.getWorldPosition(g.lastPos); g.vel.set(0, 0, 0);
+    }
+    function giveTo(g, holder) {
+      g.stored = false;
+      if (holder === camera) desktopPickUp(g); else putInHand(g, holder);
+      updateHotbar();
+    }
+    // Choose a slot: take what is in it, and put what you were holding in its place
+    function swapAt(slot, holder) {
+      const item = inventory[slot], hand = holder.userData.held;
+      if (!item && !hand) return;
+      inventory[slot] = null;
+      if (hand) storeItem(hand, slot);
+      if (item) giveTo(item, holder);
+      updateHotbar();
+    }
+    function storeFirstFree(holder) {           // returns 'stored', 'full' or 'empty-hand'
+      const g = holder.userData.held;
+      if (!g) return 'empty-hand';
+      const slot = inventory.indexOf(null);
+      if (slot < 0) return 'full';
+      storeItem(g, slot);
+      return 'stored';
+    }
+    function updateHotbar() {
+      hotbar.innerHTML = inventory.map((g, i) => `<span>${i + 1} ${g ? g.name : '—'}</span>`).join('') +
+        '<span class="key">R: opbergen</span>';
+    }
+    storeItem(axe, 0);                          // you start with the axe in your inventory
+
+    // Haptics helper for a grip (controller)
+    const buzz = (grip, strength, ms) => grip?.userData.source?.gamepad?.hapticActuators?.[0]?.pulse?.(strength, ms);
+    const gripFor = hand => grips.find(g => g.userData.source?.handedness === hand);
+
+    // Right stick click: put what's in your hand away (right hand first, otherwise the left)
+    function storeFromHands() {
+      const right = gripFor('right'), left = gripFor('left');
+      const holder = right?.userData.held ? right : left?.userData.held ? left : null;
+      if (!holder) return;
+      const r = storeFirstFree(holder);
+      if (r === 'full') { buzz(holder, 0.6, 60); setTimeout(() => buzz(holder, 0.6, 60), 140); }
+      else buzz(holder, 0.3, 40);
+    }
+
+    // VR: hold B to show a ring of 3 slices at your right hand; point (hand or stick) and let go to choose
+    const inv = { ringOpen: false, hover: -1, stick: [0, 0] };
+    const ring = new THREE.Group();
+    ring.visible = false;
+    scene.add(ring);
+    const SLICE = (Math.PI * 2) / 3;
+    const sliceCenter = i => Math.PI / 2 + i * SLICE;           // 0 = top, 1 = bottom left, 2 = bottom right
+    const slices = [], iconHolders = [];
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(0.035, 0.15, 20, 1, sliceCenter(i) - SLICE / 2 + 0.04, SLICE - 0.08),
+        new THREE.MeshBasicMaterial({ color: 0x1e2a1e, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+      ring.add(m); slices.push(m);
+      const holder = new THREE.Group();
+      holder.position.set(Math.cos(sliceCenter(i)) * 0.095, Math.sin(sliceCenter(i)) * 0.095, 0.02);
+      ring.add(holder); iconHolders.push(holder);
+    }
+    function makeIcon(g) {                      // small spinning copy of the item
+      const clone = g.obj.clone(true);
+      const lights = [];
+      clone.traverse(o => { if (o.isLight) lights.push(o); });
+      lights.forEach(l => l.removeFromParent());
+      clone.position.set(0, 0, 0); clone.rotation.set(0, 0, 0); clone.scale.set(1, 1, 1);
+      clone.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(clone), size = box.getSize(new THREE.Vector3());
+      const k = 0.075 / Math.max(size.x, size.y, size.z);
+      clone.scale.setScalar(k);
+      clone.position.copy(box.getCenter(new THREE.Vector3())).multiplyScalar(-k);
+      const pivot = new THREE.Group();
+      pivot.add(clone);
+      return pivot;
+    }
+    function openRing() {
+      const right = gripFor('right');
+      if (!right || menuOpen) return;
+      inv.ringOpen = true; inv.hover = -1;
+      right.getWorldPosition(ring.position);
+      ring.lookAt(camera.getWorldPosition(_p));
+      iconHolders.forEach((h, i) => { h.clear(); if (inventory[i]) h.add(makeIcon(inventory[i])); });
+      slices.forEach(m => m.material.color.setHex(0x1e2a1e));
+      ring.visible = true;
+    }
+    function closeRing(apply) {
+      if (!inv.ringOpen) return;
+      inv.ringOpen = false; ring.visible = false;
+      const right = gripFor('right');
+      if (apply && inv.hover >= 0 && right) swapAt(inv.hover, right);
+    }
+    const _rl = new THREE.Vector3();
+    function ringSelection() {
+      let angle = null;
+      const [sx, sy] = inv.stick;
+      if (Math.hypot(sx, sy) > 0.5) angle = Math.atan2(-sy, sx);     // stick up = top slice
+      else {
+        const right = gripFor('right');
+        if (right) {
+          ring.worldToLocal(right.getWorldPosition(_rl));
+          if (Math.hypot(_rl.x, _rl.y) > 0.035) angle = Math.atan2(_rl.y, _rl.x);
+        }
+      }
+      if (angle === null) return -1;
+      const a = ((angle - Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      return Math.round(a / SLICE) % 3;
+    }
+    function updateRing(dt) {
+      if (!inv.ringOpen) return;
+      const sel = ringSelection();
+      if (sel !== inv.hover) {
+        inv.hover = sel;
+        slices.forEach((m, i) => m.material.color.setHex(i === sel ? 0x4f8a48 : 0x1e2a1e));
+        if (sel >= 0) buzz(gripFor('right'), 0.15, 20);
+      }
+      iconHolders.forEach(h => h.children[0] && (h.children[0].rotation.y += dt * 1.2));
+    }
+
+    // ---------- Chopping trees ----------
+    const noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+    { const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const woodAnchor = new THREE.Object3D();
+    scene.add(woodAnchor);
+    const woodBus = actx.createGain();
+    const woodAudio = new THREE.PositionalAudio(listener);
+    woodAudio.setNodeSource(woodBus);
+    woodAudio.setRefDistance(3);
+    woodAnchor.add(woodAudio);
+
+    function noiseHit(t, freq, type, vol, dur) {
+      const src = actx.createBufferSource(); src.buffer = noiseBuf;
+      const f = actx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = 1.2;
+      const env = actx.createGain();
+      env.gain.setValueAtTime(vol, t); env.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(f).connect(env).connect(woodBus);
+      src.start(t); src.stop(t + dur + 0.02);
+    }
+    function tone(t, type, f0, f1, vol, dur, attack = 0.005) {
+      const o = actx.createOscillator(); o.type = type;
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const env = actx.createGain();
+      env.gain.setValueAtTime(0.0001, t); env.gain.exponentialRampToValueAtTime(vol, t + attack);
+      env.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(env).connect(woodBus);
+      o.start(t); o.stop(t + dur + 0.02);
+    }
+    const chopSound = () => { const t = actx.currentTime; noiseHit(t, 900 + Math.random() * 400, 'bandpass', 0.9, 0.12); tone(t, 'sine', 170, 90, 0.6, 0.14); };
+    const creakSound = () => { const t = actx.currentTime; tone(t, 'sawtooth', 130, 55, 0.12, 1.3, 0.3); };
+    const thudSound = () => { const t = actx.currentTime; noiseHit(t, 260, 'lowpass', 1.2, 0.5); tone(t, 'sine', 70, 40, 0.9, 0.5); };
+
+    const stumpGeo = new THREE.CylinderGeometry(0.205, 0.22, 0.25, 8);
+    stumpGeo.translate(0, 0.125, 0);
+    const stumpMats = [mat.trunk, new THREE.MeshLambertMaterial({ color: 0xd9b27c }), mat.trunk];
+    const felled = [];                          // { tree, group, stump, axis, angle, speed, landed, age }
+
+    function setTreeMatrix(tree, tiltX = 0, tiltZ = 0, hidden = false) {
+      tmp.position.set(tree.x, 0, tree.z);
+      tmp.rotation.set(tiltX, tree.rot, tiltZ);
+      tmp.scale.setScalar(hidden ? 0 : tree.s);
+      tmp.updateMatrix();
+      trunks.setMatrixAt(tree.i, tmp.matrix);
+      crowns.setMatrixAt(tree.i, tmp.matrix);
+      trunks.instanceMatrix.needsUpdate = crowns.instanceMatrix.needsUpdate = true;
+    }
+
+    function hitTree(tree, from) {
+      if (tree.down) return;
+      tree.hp--;
+      tree.shake = 0.35;
+      woodAnchor.position.set(tree.x, 1, tree.z);
+      chopSound();
+      if (tree.hp <= 0) fellTree(tree, from);
+    }
+
+    function fellTree(tree, from) {
+      tree.down = true;
+      tree.r = 0.2 * tree.s;                    // the stump still blocks you
+      setTreeMatrix(tree, 0, 0, true);
+      const stump = new THREE.Mesh(stumpGeo, stumpMats);
+      stump.position.set(tree.x, 0, tree.z);
+      stump.scale.set(tree.s, 1, tree.s);
+      scene.add(stump);
+      // a normal (non-instanced) copy of the tree that tips over, away from you
+      const group = new THREE.Group();
+      group.position.set(tree.x, 0.25, tree.z);
+      const color = new THREE.Color(); crowns.getColorAt(tree.i, color); color.multiply(mat.leaves.color); // same tint as the instanced crown
+      const t = new THREE.Mesh(trunkGeo, mat.trunk), c = new THREE.Mesh(crownGeo, new THREE.MeshLambertMaterial({ color }));
+      for (const m of [t, c]) { m.scale.setScalar(tree.s); m.position.y = -0.2; m.rotation.y = tree.rot; group.add(m); }
+      scene.add(group);
+      const dir = new THREE.Vector3(tree.x - from.x, 0, tree.z - from.z);
+      if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
+      dir.normalize();
+      felled.push({ tree, group, stump, axis: new THREE.Vector3(0, 1, 0).cross(dir).normalize(),
+                    angle: 0, speed: 0.15, landed: false, age: 0 });
+      woodAnchor.position.set(tree.x, 1, tree.z);
+      creakSound();
+    }
+
+    const FALL_MAX = Math.PI / 2 - 0.12;
+    function updateTrees(dt) {
+      for (const tree of trees) {
+        if (tree.shake <= 0 || tree.down) continue;
+        tree.shake = Math.max(0, tree.shake - dt);
+        const k = tree.shake / 0.35, w = Math.sin(performance.now() * 0.05) * 0.03 * k;
+        setTreeMatrix(tree, w, w * 0.6);
+      }
+      for (let i = felled.length - 1; i >= 0; i--) {
+        const f = felled[i];
+        if (!f.landed || Math.abs(f.speed) > 0.02) {
+          f.speed += (2.6 * Math.sin(f.angle) + 0.25) * dt;
+          f.angle += f.speed * dt;
+          if (f.angle >= FALL_MAX) {
+            f.angle = FALL_MAX;
+            if (!f.landed) {
+              f.landed = true;
+              woodAnchor.position.copy(f.group.position).addScaledVector(f.axis.clone().cross(new THREE.Vector3(0, 1, 0)), -2);
+              thudSound();
+              for (const grip of grips) buzz(grip, 0.4, 120);
+            }
+            f.speed = -f.speed * 0.18;          // small bounce
+          }
+          f.group.quaternion.setFromAxisAngle(f.axis, f.angle);
+        } else {
+          f.age += dt;
+          if (f.age > 25) f.group.position.y -= dt * 0.35;       // after a while it sinks away
+          if (f.age > 30) { f.group.removeFromParent(); felled.splice(i, 1); }
+        }
+      }
+    }
+
+    // VR: a fast swing that brings the axe head into a trunk is a hit
+    const CHOP_SPEED = 2.0, CHOP_COOLDOWN = 0.35;
+    const axeHead = new THREE.Vector3(), axeHeadLast = new THREE.Vector3(), axeVel = new THREE.Vector3();
+    let chopCooldown = 0, axeTracked = false;
+    function updateAxe(dt) {
+      chopCooldown = Math.max(0, chopCooldown - dt);
+      // desktop swing animation
+      if (axe.held === camera) {
+        if (desktop.swing > 0) {
+          desktop.swing = Math.max(0, desktop.swing - dt);
+          axe.obj.rotation.x = -Math.sin((1 - desktop.swing / 0.3) * Math.PI) * 1.1;
+        } else axe.obj.rotation.x = 0;
+      }
+      if (!axe.held || axe.held === camera) { axeTracked = false; return; }
+      axe.obj.localToWorld(axeHead.copy(AXE_HEAD));
+      if (!axeTracked || dt <= 0) { axeHeadLast.copy(axeHead); axeTracked = true; return; }
+      axeVel.subVectors(axeHead, axeHeadLast).divideScalar(dt);
+      axeHeadLast.copy(axeHead);
+      if (chopCooldown > 0 || axeVel.length() < CHOP_SPEED) return;
+      for (const tree of trees) {
+        if (tree.down) continue;
+        const dx = tree.x - axeHead.x, dz = tree.z - axeHead.z;
+        if (Math.hypot(dx, dz) > tree.r + 0.08) continue;
+        if (axeHead.y < 0.15 || axeHead.y > 2 * tree.s - 0.1) continue;
+        if (axeVel.x * dx + axeVel.z * dz <= 0) continue;          // must be swinging into the trunk
+        hitTree(tree, camera.getWorldPosition(_p));
+        chopCooldown = CHOP_COOLDOWN;
+        buzz(axe.held, 0.9, 90);
+        break;
+      }
+    }
+
+    // Desktop: number keys take/swap a slot, R puts away, click with the axe chops
+    const CHOP_REACH = 2.2;
+    function desktopChop() {
+      if (desktop.swing > 0) return;
+      desktop.swing = 0.3;
+      const target = desktop.chopTarget;          // the hit lands mid-swing
+      if (target) setTimeout(() => hitTree(target, camera.getWorldPosition(new THREE.Vector3())), 120);
+    }
+    addEventListener('keydown', e => {
+      if (renderer.xr.isPresenting || menuOpen || e.repeat) return;
+      const n = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
+      if (n >= 0) swapAt(n, camera);
+      if (e.code === 'KeyR') storeFirstFree(camera);
+    });
+
+    function resetTrees() {
+      for (const f of felled) { f.group.removeFromParent(); }
+      felled.length = 0;
+      scene.children.filter(o => o.geometry === stumpGeo).forEach(o => o.removeFromParent());
+      for (const tree of trees) {
+        tree.hp = TREE_HP; tree.shake = 0; tree.down = false; tree.r = 0.22 * tree.s;
+        setTreeMatrix(tree);
+      }
+    }
+
+    // ---------- Menu (desktop: M, VR: A) ----------
+    // The Quest menu (≡) button is reserved by the system and never reaches WebXR pages, so A opens this menu.
     let menuOpen = false;
     const menuEl = document.getElementById('menu');
     const VR_ITEMS = [
@@ -1013,12 +1383,19 @@
     function resetScene() {
       grips.forEach(release);
       desktopLetGo('drop');
+      closeRing(false);
+      inventory.fill(null);
       for (const g of grabbables) {
+        detach(g);
+        g.stored = false;
+        if (g === axe) continue;
         if (g.obj.parent !== scene) scene.attach(g.obj);
         g.obj.position.copy(g.home.position);
         g.obj.quaternion.copy(g.home.quaternion);
-        g.vel.set(0, 0, 0); g.resting = true; g.held = null;
+        g.vel.set(0, 0, 0); g.resting = true;
       }
+      storeItem(axe, 0);
+      resetTrees();
       dolly.position.set(0, 0, 4);
       dolly.rotation.set(0, 0, 0);
       player.vy = 0; player.support = null;
@@ -1052,9 +1429,18 @@
         for (const src of session.inputSources) {
           const gp = src.gamepad;
           if (!gp || gp.axes.length < 4) continue;
-          // A / X (index 4) = jump, B / Y (index 5) = menu
-          if (pressedNow(src, gp, 4)) jumpBuffer = JUMP_BUFFER;
-          if (pressedNow(src, gp, 5)) toggleMenu();
+          // X = jump, A = menu, hold B = inventory ring, right stick click = put away
+          const isRight = src.handedness === 'right';
+          const xaNow = pressedNow(src, gp, 4), stickClick = pressedNow(src, gp, 3);
+          if (!isRight && xaNow) jumpBuffer = JUMP_BUFFER;
+          if (isRight) {
+            if (xaNow) { closeRing(false); toggleMenu(); }
+            const bHeld = !!gp.buttons[5]?.pressed;
+            inv.stick = [gp.axes[2], gp.axes[3]];
+            if (!menuOpen && stickClick) storeFromHands();
+            if (!menuOpen && bHeld && !inv.ringOpen) openRing();
+            if (!bHeld && inv.ringOpen) closeRing(true);
+          }
           if (menuOpen) continue;
           const ax = gp.axes[2], ay = gp.axes[3];
           if (src.handedness === 'left') {
@@ -1063,7 +1449,7 @@
             if (gp.buttons[0]?.pressed) speed = 3.5; // trigger = run
           } else if (src.handedness === 'right') {
             // snap turn 30° around the head position
-            if (Math.abs(ax) > 0.7 && snapReady) {
+            if (!inv.ringOpen && Math.abs(ax) > 0.7 && snapReady) {
               const a = -Math.sign(ax) * Math.PI / 6;
               camera.getWorldPosition(head);
               dolly.position.sub(head).applyAxisAngle(UP, a).add(head);
@@ -1173,6 +1559,9 @@
       updateVrMenu();
       updateCat(dt);
       updateBirds(dt);
+      updateRing(dt);
+      updateAxe(dt);
+      updateTrees(dt);
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
     });
