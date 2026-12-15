@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Huisje in het bos — WebXR</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; }
+    #hint {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      color: #fff; background: rgba(0,0,0,.55); padding: 18px 24px; border-radius: 10px;
+      text-align: center; line-height: 1.5; pointer-events: none; font-size: 15px;
+    }
+    #hint b { font-size: 18px; }
+    #crosshair { position: fixed; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px;
+      background: #fff; border-radius: 50%; opacity: .7; display: none; pointer-events: none; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hint">
+    <b>Huisje in het bos</b><br />
+    Klik om rond te kijken<br />
+    WASD / pijltjes: lopen · Shift: rennen · Esc: muis los<br />
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien</small>
+  </div>
+  <div id="crosshair"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+    // ---------- Renderer, scene, camera ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    renderer.xr.setReferenceSpaceType('local-floor');
+    renderer.xr.setFoveation(1);
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    const scene = new THREE.Scene();
+    const skyColor = 0xa8c8e0;
+    scene.background = new THREE.Color(skyColor);
+    scene.fog = new THREE.Fog(skyColor, 15, 55);
+
+    const EYE_HEIGHT = 1.6;
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 200);
+    camera.position.set(0, EYE_HEIGHT, 0);
+
+    // The "dolly" is the player: we move/turn it, the camera (head) sits inside it.
+    const dolly = new THREE.Group();
+    dolly.position.set(0, 0, 4);
+    dolly.add(camera);
+    scene.add(dolly);
+
+    // ---------- Lights ----------
+    scene.add(new THREE.HemisphereLight(0xdfefff, 0x3a4a2a, 1.4));
+    const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+    sun.position.set(20, 30, 10);
+    scene.add(sun);
+
+    // ---------- Materials ----------
+    const mat = {
+      grass:  new THREE.MeshLambertMaterial({ color: 0x4f7a3a }),
+      path:   new THREE.MeshLambertMaterial({ color: 0x8a6e4b }),
+      wall:   new THREE.MeshLambertMaterial({ color: 0xb5835a }),
+      wallIn: new THREE.MeshLambertMaterial({ color: 0xe8d5b5 }),
+      roof:   new THREE.MeshLambertMaterial({ color: 0x7a2e25, side: THREE.DoubleSide }),
+      floor:  new THREE.MeshLambertMaterial({ color: 0x9c6b3e }),
+      wood:   new THREE.MeshLambertMaterial({ color: 0x6b4428 }),
+      bed:    new THREE.MeshLambertMaterial({ color: 0x3f6aa0 }),
+      pillow: new THREE.MeshLambertMaterial({ color: 0xf2f2f2 }),
+      rug:    new THREE.MeshLambertMaterial({ color: 0xa03b3b }),
+      trunk:  new THREE.MeshLambertMaterial({ color: 0x5a3d26 }),
+      leaves: new THREE.MeshLambertMaterial({ color: 0x2f5d2e }),
+      lamp:   new THREE.MeshBasicMaterial({ color: 0xffd98a }),
+      stone:  new THREE.MeshLambertMaterial({ color: 0x777777 }),
+    };
+
+    // ---------- Collision data ----------
+    const boxColliders = [];   // THREE.Box3 (axis-aligned, only xz used)
+    const circleColliders = []; // {x, z, r}
+    const PLAYER_RADIUS = 0.3;
+    const WORLD_RADIUS = 55;
+
+    function box(w, h, d, x, y, z, material, collide = true) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+      m.position.set(x, y, z);
+      scene.add(m);
+      if (collide) boxColliders.push(new THREE.Box3().setFromObject(m));
+      return m;
+    }
+
+    // ---------- Ground & path ----------
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(80, 48), mat.grass);
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    // ---------- House ----------
+    const H = { x: 0, z: -6, w: 6, d: 5, h: 2.6, t: 0.15 };
+    const front = H.z + H.d / 2, back = H.z - H.d / 2;
+    const left = H.x - H.w / 2, right = H.x + H.w / 2;
+    const door = { w: 1.2, h: 2.15 };
+    const win = { w: 1.6, y0: 1.0, y1: 1.9 };
+
+    const pathMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 8), mat.path);
+    pathMesh.rotation.x = -Math.PI / 2;
+    pathMesh.position.set(H.x, 0.005, front + 4);
+    scene.add(pathMesh);
+
+    // Wooden floor (slightly above grass) + rug
+    box(H.w, 0.04, H.d, H.x, 0.02, H.z, mat.floor, false);
+    box(2.2, 0.01, 1.5, H.x, 0.045, H.z + 0.6, mat.rug, false);
+
+    // Front wall with doorway (door is centred)
+    const sideW = (H.w - door.w) / 2;
+    box(sideW, H.h, H.t, left + sideW / 2, H.h / 2, front, mat.wall);
+    box(sideW, H.h, H.t, right - sideW / 2, H.h / 2, front, mat.wall);
+    box(door.w, H.h - door.h, H.t, H.x, door.h + (H.h - door.h) / 2, front, mat.wall, false);
+
+    // Back wall with a window
+    const bSide = (H.w - win.w) / 2;
+    box(bSide, H.h, H.t, left + bSide / 2, H.h / 2, back, mat.wall);
+    box(bSide, H.h, H.t, right - bSide / 2, H.h / 2, back, mat.wall);
+    box(win.w, win.y0, H.t, H.x, win.y0 / 2, back, mat.wall);
+    box(win.w, H.h - win.y1, H.t, H.x, win.y1 + (H.h - win.y1) / 2, back, mat.wall, false);
+    // window frame cross
+    box(0.06, win.y1 - win.y0, 0.06, H.x, (win.y0 + win.y1) / 2, back, mat.wood, false);
+    box(win.w, 0.06, 0.06, H.x, (win.y0 + win.y1) / 2, back, mat.wood, false);
+
+    // Side walls
+    box(H.t, H.h, H.d + H.t, left, H.h / 2, H.z, mat.wall);
+    box(H.t, H.h, H.d + H.t, right, H.h / 2, H.z, mat.wall);
+
+    // Gable roof (ridge runs along x)
+    const rise = 1.5, overhang = 0.45;
+    const halfRun = H.d / 2 + overhang;
+    const angle = Math.atan2(rise, H.d / 2);
+    const slopeLen = halfRun / Math.cos(angle);
+    for (const s of [1, -1]) {
+      const r = new THREE.Mesh(new THREE.BoxGeometry(H.w + 2 * overhang, 0.12, slopeLen), mat.roof);
+      r.position.set(H.x, H.h + rise - (halfRun / 2) * Math.tan(angle) + 0.06, H.z + s * (halfRun / 2));
+      r.rotation.x = s * angle;
+      scene.add(r);
+    }
+    // Gable triangles on the left and right walls (under the sloping roof ends)
+    const tri = new THREE.Shape();
+    const hd = (H.d + H.t) / 2;
+    tri.moveTo(-hd, 0); tri.lineTo(hd, 0); tri.lineTo(0, rise + 0.06); tri.closePath();
+    const triGeo = new THREE.ExtrudeGeometry(tri, { depth: H.t, bevelEnabled: false });
+    for (const x of [left, right]) {
+      const g = new THREE.Mesh(triGeo, mat.wall);
+      g.rotation.y = Math.PI / 2;            // shape lies in the z/y plane, extruded along x
+      g.position.set(x - H.t / 2, H.h, H.z);
+      scene.add(g);
+    }
+
+    // ---------- Interior ----------
+    // Table + legs
+    const tbl = { x: H.x + 1.3, z: H.z + 0.3 };
+    box(1.2, 0.06, 0.8, tbl.x, 0.75, tbl.z, mat.wood);
+    for (const dx of [-0.52, 0.52]) for (const dz of [-0.33, 0.33])
+      box(0.06, 0.72, 0.06, tbl.x + dx, 0.36, tbl.z + dz, mat.wood, false);
+    // Stool
+    box(0.4, 0.05, 0.4, tbl.x - 0.9, 0.45, tbl.z, mat.wood);
+    box(0.06, 0.43, 0.06, tbl.x - 0.9, 0.215, tbl.z, mat.wood, false);
+    // Candle-lamp on table
+    box(0.08, 0.14, 0.08, tbl.x, 0.85, tbl.z, mat.lamp, false);
+
+    // Bed against the back-left corner
+    const bed = { x: left + 1.1, z: back + 1.2 };
+    box(2.0, 0.35, 2.1, bed.x, 0.2, bed.z, mat.wood);
+    box(1.9, 0.15, 2.0, bed.x, 0.45, bed.z + 0.02, mat.bed, false);
+    box(0.6, 0.1, 0.35, bed.x, 0.57, bed.z - 0.75, mat.pillow, false);
+
+    // Small stone fireplace on the right wall
+    box(0.5, 1.0, 1.2, right - 0.33, 0.5, H.z - 1.2, mat.stone);
+
+    // Warm interior light
+    const lamp = new THREE.PointLight(0xffb866, 6, 8, 1.5);
+    lamp.position.set(H.x + 0.3, 2.1, H.z);
+    scene.add(lamp);
+
+    // ---------- Forest (instanced for Quest performance) ----------
+    const TREE_COUNT = 220;
+    const trunkGeo = new THREE.CylinderGeometry(0.15, 0.22, 2, 6);
+    trunkGeo.translate(0, 1, 0);
+    const crownGeo = new THREE.ConeGeometry(1.2, 3.2, 7);
+    crownGeo.translate(0, 3.4, 0);
+    const trunks = new THREE.InstancedMesh(trunkGeo, mat.trunk, TREE_COUNT);
+    const crowns = new THREE.InstancedMesh(crownGeo, mat.leaves, TREE_COUNT);
+    const tmp = new THREE.Object3D();
+    const crownColor = new THREE.Color();
+
+    // Small seeded RNG so the forest looks the same every time
+    let seed = 42;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+    let placed = 0, attempts = 0;
+    while (placed < TREE_COUNT && attempts < 5000) {
+      attempts++;
+      const a = rand() * Math.PI * 2;
+      const dist = 6 + rand() * 50;
+      const x = Math.cos(a) * dist, z = Math.sin(a) * dist - 4;
+      // keep a clearing around the house and along the path to the door
+      if (Math.hypot(x - H.x, z - H.z) < 7.5) continue;
+      if (Math.abs(x - H.x) < 2.5 && z > H.z && z < 9) continue;
+      if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
+
+      const s = 0.8 + rand() * 0.8;
+      tmp.position.set(x, 0, z);
+      tmp.rotation.set(0, rand() * Math.PI, 0);
+      tmp.scale.set(s, s, s);
+      tmp.updateMatrix();
+      trunks.setMatrixAt(placed, tmp.matrix);
+      crowns.setMatrixAt(placed, tmp.matrix);
+      crownColor.setHSL(0.30 + rand() * 0.06, 0.4, 0.2 + rand() * 0.1);
+      crowns.setColorAt(placed, crownColor);
+      circleColliders.push({ x, z, r: 0.22 * s });
+      placed++;
+    }
+    trunks.count = crowns.count = placed;
+    scene.add(trunks, crowns);
+
+    // ---------- Collision resolution (xz plane, circle vs boxes/circles) ----------
+    function resolve(p) {
+      for (let iter = 0; iter < 2; iter++) {
+        for (const b of boxColliders) {
+          const cx = THREE.MathUtils.clamp(p.x, b.min.x, b.max.x);
+          const cz = THREE.MathUtils.clamp(p.z, b.min.z, b.max.z);
+          let dx = p.x - cx, dz = p.z - cz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= PLAYER_RADIUS * PLAYER_RADIUS) continue;
+          if (d2 > 1e-8) {
+            const d = Math.sqrt(d2), push = PLAYER_RADIUS - d;
+            p.x += (dx / d) * push; p.z += (dz / d) * push;
+          } else {
+            // centre is inside the box: push out along the shortest axis
+            const opts = [
+              [b.min.x - PLAYER_RADIUS - p.x, 0], [b.max.x + PLAYER_RADIUS - p.x, 0],
+              [0, b.min.z - PLAYER_RADIUS - p.z], [0, b.max.z + PLAYER_RADIUS - p.z],
+            ].sort((u, v) => Math.abs(u[0] + u[1]) - Math.abs(v[0] + v[1]));
+            p.x += opts[0][0]; p.z += opts[0][1];
+          }
+        }
+        for (const c of circleColliders) {
+          const dx = p.x - c.x, dz = p.z - c.z, min = PLAYER_RADIUS + c.r;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < min * min && d2 > 1e-8) {
+            const d = Math.sqrt(d2);
+            p.x = c.x + (dx / d) * min; p.z = c.z + (dz / d) * min;
+          }
+        }
+      }
+      const r = Math.hypot(p.x, p.z);
+      if (r > WORLD_RADIUS) { p.x *= WORLD_RADIUS / r; p.z *= WORLD_RADIUS / r; }
+      return p;
+    }
+
+    // ---------- Desktop controls: pointer lock + WASD ----------
+    const keys = new Set();
+    let pitch = 0;
+    const hint = document.getElementById('hint');
+    const crosshair = document.getElementById('crosshair');
+
+    addEventListener('keydown', e => keys.add(e.code));
+    addEventListener('keyup', e => keys.delete(e.code));
+    addEventListener('blur', () => keys.clear());
+
+    renderer.domElement.addEventListener('click', () => {
+      if (!renderer.xr.isPresenting) renderer.domElement.requestPointerLock();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === renderer.domElement;
+      hint.style.display = locked ? 'none' : '';
+      crosshair.style.display = locked ? 'block' : 'none';
+    });
+    document.addEventListener('mousemove', e => {
+      if (document.pointerLockElement !== renderer.domElement) return;
+      dolly.rotation.y -= e.movementX * 0.0022;
+      pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.4, 1.4);
+      camera.rotation.x = pitch;
+    });
+
+    // ---------- VR controllers ----------
+    const modelFactory = new XRControllerModelFactory();
+    for (let i = 0; i < 2; i++) {
+      const grip = renderer.xr.getControllerGrip(i);
+      grip.add(modelFactory.createControllerModel(grip));
+      dolly.add(grip);
+    }
+
+    renderer.xr.addEventListener('sessionstart', () => { hint.style.display = 'none'; });
+    renderer.xr.addEventListener('sessionend', () => {
+      camera.position.set(0, EYE_HEIGHT, 0);
+      camera.rotation.set(pitch, 0, 0);
+      hint.style.display = '';
+    });
+
+    // ---------- Movement loop ----------
+    const clock = new THREE.Clock();
+    const UP = new THREE.Vector3(0, 1, 0);
+    const fwd = new THREE.Vector3(), side = new THREE.Vector3(), move = new THREE.Vector3();
+    const head = new THREE.Vector3(), fixed = new THREE.Vector3();
+    let snapReady = true;
+    const DEADZONE = 0.15;
+
+    function headForward() {
+      camera.getWorldDirection(fwd);
+      fwd.y = 0;
+      if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+      fwd.normalize();
+      side.crossVectors(fwd, UP).normalize(); // points to the right
+    }
+
+    function update(dt) {
+      move.set(0, 0, 0);
+      headForward();
+      let speed = 2.0;
+
+      if (renderer.xr.isPresenting) {
+        const session = renderer.xr.getSession();
+        for (const src of session.inputSources) {
+          const gp = src.gamepad;
+          if (!gp || gp.axes.length < 4) continue;
+          const ax = gp.axes[2], ay = gp.axes[3];
+          if (src.handedness === 'left') {
+            if (Math.abs(ax) > DEADZONE) move.addScaledVector(side, ax);
+            if (Math.abs(ay) > DEADZONE) move.addScaledVector(fwd, -ay);
+            if (gp.buttons[0]?.pressed) speed = 3.5; // trigger = run
+          } else if (src.handedness === 'right') {
+            // snap turn 30° around the head position
+            if (Math.abs(ax) > 0.7 && snapReady) {
+              const a = -Math.sign(ax) * Math.PI / 6;
+              camera.getWorldPosition(head);
+              dolly.position.sub(head).applyAxisAngle(UP, a).add(head);
+              dolly.rotation.y += a;
+              snapReady = false;
+            } else if (Math.abs(ax) < 0.3) snapReady = true;
+          }
+        }
+      } else {
+        if (keys.has('KeyW') || keys.has('ArrowUp')) move.add(fwd);
+        if (keys.has('KeyS') || keys.has('ArrowDown')) move.sub(fwd);
+        if (keys.has('KeyD') || keys.has('ArrowRight')) move.add(side);
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) move.sub(side);
+        if (keys.has('KeyQ')) dolly.rotation.y += 1.8 * dt;
+        if (keys.has('KeyE')) dolly.rotation.y -= 1.8 * dt;
+        if (keys.has('ShiftLeft') || keys.has('ShiftRight')) speed = 4.0;
+      }
+
+      if (move.lengthSq() > 1) move.normalize();
+      dolly.position.addScaledVector(move, speed * dt);
+
+      // Collide using the head position (also handles physically walking in room-scale VR)
+      camera.getWorldPosition(head);
+      fixed.copy(head);
+      resolve(fixed);
+      dolly.position.x += fixed.x - head.x;
+      dolly.position.z += fixed.z - head.z;
+    }
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      update(dt);
+      renderer.render(scene, camera);
+    });
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+  </script>
+</body>
+</html>
