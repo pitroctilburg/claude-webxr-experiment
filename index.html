@@ -27,6 +27,10 @@
       pointer-events: none; font-size: 13px; color: #fff; }
     #status { position: fixed; left: 14px; top: 12px; color: #fff; font-size: 13px; pointer-events: none;
       text-shadow: 0 1px 3px #000; }
+    #coins { color: #ffd34d; font-weight: bold; font-size: 15px; margin-top: 4px; }
+    #toast { position: fixed; left: 50%; top: 38%; transform: translateX(-50%); background: rgba(0, 0, 0, .65); color: #fff;
+      padding: 8px 16px; border-radius: 8px; font-size: 15px; pointer-events: none; opacity: 0; transition: opacity .3s; }
+    #toast.show { opacity: 1; }
     #hearts { font-size: 22px; letter-spacing: 2px; color: #e23b3b; }
     #status .bar { width: 150px; height: 10px; margin: 4px 0 2px; background: rgba(0, 0, 0, .45); border-radius: 5px; overflow: hidden; }
     #hunger { height: 100%; width: 100%; background: #e0a030; transition: width .3s; }
@@ -55,15 +59,17 @@
     Klik om rond te kijken<br />
     WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
-    1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · vlees: klik = eten<br />
+    1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · eten: klik · marktbord: klik op een regel<br />
+    Gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
     Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
     Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · vlees: naar je mond brengen = eten</small>
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
   <div id="hotbar"></div>
-  <div id="status"><div id="hearts"></div><div class="bar"><div id="hunger"></div></div><small>Honger</small></div>
+  <div id="status"><div id="hearts"></div><div class="bar"><div id="hunger"></div></div><small>Honger</small><div id="coins"></div></div>
+  <div id="toast"></div>
   <div id="dead" hidden>Je bent dood…<small>De wereld begint opnieuw</small></div>
   <div id="menu" hidden>
     <b>Menu</b>
@@ -135,6 +141,8 @@
     // The world: forest around the cabin, a dirt road east to a small city
     const CITY = { x0: 50, x1: 110, z0: -30, z1: 30, step: 20, street: 8 };
     const ROAD_Z = 10;
+    const MARKET = { x0: 26, x1: 47, z0: 1, z1: 19 };   // market at the edge of the city, along the road
+    const inMarket = (x, z, m = 0) => x > MARKET.x0 - m && x < MARKET.x1 + m && z > MARKET.z0 - m && z < MARKET.z1 + m;
     const BOUNDS = { x0: -55, x1: CITY.x1 + 8, z0: -55, z1: 55 };
 
     function box(w, h, d, x, y, z, material, collide = true) {
@@ -334,6 +342,7 @@
       if (Math.abs(x - H.x) < 2.5 && z > H.z && z < ROAD_Z + 3) continue;
       if (x > -3 && Math.abs(z - ROAD_Z) < 4.5) continue;          // the road
       if (x > CITY.x0 - 8) continue;                               // the city
+      if (inMarket(x, z, 2)) continue;                             // the market
       if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
 
       const s = 0.8 + rand() * 0.8;
@@ -709,6 +718,7 @@
       if (!g) return;
       scene.attach(g.obj);                       // vel (from hand motion) makes it fly/fall
       g.held = null; grip.userData.held = null;
+      g.dropped = true; g.armed = false;         // picked up again once you've walked away and back
     }
 
     // Highest surface top under (x, z) that is not above `maxY`; the ground is 0.
@@ -910,6 +920,7 @@
       if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) return;
       const held = camera.userData.held;
       if (e.button === 0) {
+        if (shopHover.desktop) { useOffer(shopHover.desktop); return; }
         if (held === axe) desktopChop();
         else if (held === gun) { raycaster.setFromCamera(CENTER, camera); shoot(raycaster.ray.origin, raycaster.ray.direction, null); }
         else if (held && held.food) eat(held);
@@ -1263,21 +1274,78 @@
     function swapAt(slot, holder) {
       const item = inventory[slot], hand = holder.userData.held;
       if (!item && !hand) return;
+      if (isStack(item)) {
+        if (hand && hand.type === item.type) {             // same kind: put it back on the stack
+          if (item.count < MAX_STACK) { item.count++; removeGrabbable(hand); }
+          updateHotbar(); return;
+        }
+        item.count--;                                       // take one off the stack
+        if (item.count === 0) inventory[slot] = null;
+        if (hand && !stash(hand, slot)) {                   // no room for what you hold: undo
+          item.count++; inventory[slot] = item; updateHotbar(); toast('Je inventory zit vol'); return;
+        }
+        giveTo(makeItem(item.type, 0, 0), holder);
+        updateHotbar(); return;
+      }
       inventory[slot] = null;
-      if (hand) storeItem(hand, slot);
+      if (hand) stash(hand, slot);
       if (item) giveTo(item, holder);
       updateHotbar();
+    }
+    // Stackable things (wood, food) are kept as { type, count } — up to MAX_STACK per slot
+    const MAX_STACK = 100;
+    const isStack = e => !!e && e.count !== undefined;
+    function addToInventory(type, n = 1) {      // returns how many fitted
+      let left = n;
+      for (const e of inventory) if (isStack(e) && e.type === type && left > 0) {
+        const k = Math.min(left, MAX_STACK - e.count); e.count += k; left -= k;
+      }
+      for (let i = 0; i < SLOTS && left > 0; i++) if (!inventory[i]) {
+        const k = Math.min(left, MAX_STACK); inventory[i] = { type, count: k }; left -= k;
+      }
+      updateHotbar();
+      return n - left;
+    }
+    const heldItems = () => [camera, ...grips].map(h => h.userData.held).filter(Boolean);
+    function countOf(type) {                    // in your inventory and in your hands
+      let n = 0;
+      for (const e of inventory) if (isStack(e) && e.type === type) n += e.count;
+      for (const g of heldItems()) if (g.type === type) n++;
+      return n;
+    }
+    function takeItems(type, n) {               // inventory first, then your hands; returns how many
+      let left = n;
+      for (let i = SLOTS - 1; i >= 0 && left > 0; i--) {
+        const e = inventory[i];
+        if (!isStack(e) || e.type !== type) continue;
+        const k = Math.min(left, e.count); e.count -= k; left -= k;
+        if (e.count === 0) inventory[i] = null;
+      }
+      for (const g of heldItems()) if (left > 0 && g.type === type) { removeGrabbable(g); left--; }
+      updateHotbar();
+      return n - left;
+    }
+    // Put a loose/held thing into the inventory (stack, preferred slot, or first free). false = full
+    function stash(g, prefer = -1) {
+      if (g.stack) {
+        const e = inventory.find(e => isStack(e) && e.type === g.type && e.count < MAX_STACK);
+        if (e) { e.count++; removeGrabbable(g); return true; }
+      }
+      const slot = prefer >= 0 && !inventory[prefer] ? prefer : inventory.indexOf(null);
+      if (slot < 0) return false;
+      if (g.stack) { inventory[slot] = { type: g.type, count: 1 }; removeGrabbable(g); }
+      else storeItem(g, slot);
+      return true;
     }
     function storeFirstFree(holder) {           // returns 'stored', 'full' or 'empty-hand'
       const g = holder.userData.held;
       if (!g) return 'empty-hand';
-      const slot = inventory.indexOf(null);
-      if (slot < 0) return 'full';
-      storeItem(g, slot);
+      if (!stash(g)) { toast('Je inventory zit vol'); return 'full'; }
       return 'stored';
     }
+    const entryName = e => isStack(e) ? `${ITEMS[e.type].name} ×${e.count}` : e.name;
     function updateHotbar() {
-      hotbar.innerHTML = inventory.map((g, i) => `<span>${i + 1} ${g ? g.name : '—'}</span>`).join('') +
+      hotbar.innerHTML = inventory.map((e, i) => `<span>${i + 1} ${e ? entryName(e) : '—'}</span>`).join('') +
         '<span class="key">R: opbergen</span>';
     }
     storeItem(axe, 0);                          // you start with the axe in your inventory
@@ -1313,6 +1381,16 @@
       holder.position.set(Math.cos(sliceCenter(i)) * 0.1, Math.sin(sliceCenter(i)) * 0.1, 0.02);
       ring.add(holder); iconHolders.push(holder);
     }
+    function countSprite(n) {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 32;
+      const x = c.getContext('2d');
+      x.font = 'bold 26px system-ui'; x.textAlign = 'center'; x.fillStyle = '#fff';
+      x.strokeStyle = '#000'; x.lineWidth = 4; x.strokeText('×' + n, 32, 25); x.fillText('×' + n, 32, 25);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false }));
+      sp.scale.set(0.04, 0.02, 1); sp.position.set(0, -0.035, 0.01); sp.renderOrder = 1001;
+      return sp;
+    }
     function makeIcon(g) {                      // small spinning copy of the item
       const clone = g.obj.clone(true);
       const lights = [];
@@ -1334,7 +1412,13 @@
       inv.ringOpen = true; inv.hover = -1;
       right.getWorldPosition(ring.position);
       ring.lookAt(camera.getWorldPosition(_p));
-      iconHolders.forEach((h, i) => { h.clear(); if (inventory[i]) h.add(makeIcon(inventory[i])); });
+      iconHolders.forEach((h, i) => {
+        h.clear();
+        const e = inventory[i];
+        if (!e) return;
+        h.add(makeIcon(isStack(e) ? { obj: ITEMS[e.type].build() } : e));
+        if (isStack(e)) h.add(countSprite(e.count));
+      });
       slices.forEach(m => m.material.color.setHex(0x1e2a1e));
       ring.visible = true;
     }
@@ -1368,7 +1452,7 @@
         slices.forEach((m, i) => m.material.color.setHex(i === sel ? 0x4f8a48 : 0x1e2a1e));
         if (sel >= 0) buzz(gripFor('right'), 0.15, 20);
       }
-      iconHolders.forEach(h => h.children[0] && (h.children[0].rotation.y += dt * 1.2));
+      iconHolders.forEach(h => h.children[0] && !h.children[0].isSprite && (h.children[0].rotation.y += dt * 1.2));
     }
 
     // ---------- Chopping trees ----------
@@ -1445,6 +1529,12 @@
       const dir = new THREE.Vector3(tree.x - from.x, 0, tree.z - from.z);
       if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
       dir.normalize();
+      const side = new THREE.Vector3(-dir.z, 0, dir.x);
+      for (let k = 0; k < 3; k++) {              // a few logs next to where it falls
+        const d = 1.6 + k * 1.5 * tree.s, o = (k % 2 ? 0.7 : -0.7);
+        const log = makeItem('wood', tree.x + dir.x * d + side.x * o, tree.z + dir.z * d + side.z * o);
+        log.obj.rotation.y = Math.random() * Math.PI;
+      }
       felled.push({ tree, group, stump, axis: new THREE.Vector3(0, 1, 0).cross(dir).normalize(),
                     angle: 0, speed: 0.15, landed: false, age: 0 });
       woodAnchor.position.set(tree.x, 1, tree.z);
@@ -1669,7 +1759,7 @@
     const arand = () => ((aseed = (aseed * 16807) % 2147483647) / 2147483647);
     const houseNoGo = new THREE.Box3(new THREE.Vector3(left - 1.2, 0, back - 1.2), new THREE.Vector3(right + 1.2, 3, front + 1.2));
     const inForest = (x, z) => x < CITY.x0 - 10 && x > BOUNDS.x0 + 3 && z > BOUNDS.z0 + 3 && z < BOUNDS.z1 - 3 &&
-                               Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9;
+                               Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9 && !inMarket(x, z, 4);
     function randomForestSpot(awayFrom, minDist) {
       for (let i = 0; i < 200; i++) {
         const a = arand() * Math.PI * 2, r = 12 + arand() * 38, x = Math.cos(a) * r, z = Math.sin(a) * r - 4;
@@ -1802,24 +1892,11 @@
       }
     }
     // the forest-ish area where animals notice you (not in the city)
-    const inForestish = (x, z) => x < CITY.x0 - 6;
+    const inForestish = (x, z) => x < CITY.x0 - 6 && !inMarket(x, z, 1);
     function resetAnimals() { for (const a of animals) spawnAnimal(a, { x: 0, z: 4 }); }
 
     // ---------- Meat, hunger, lives ----------
-    function spawnMeat(x, z) {
-      const g3 = new THREE.Group();
-      const steak = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.05, 0.12), new THREE.MeshLambertMaterial({ color: 0x9b2f2f }));
-      steak.position.y = 0.025;
-      const fat = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.051, 0.025), new THREE.MeshLambertMaterial({ color: 0xf0d8c8 }));
-      fat.position.set(0, 0.025, 0.06);
-      const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 6), new THREE.MeshLambertMaterial({ color: 0xf4f0e6 }));
-      bone.rotation.z = Math.PI / 2; bone.position.set(0.11, 0.03, 0);
-      g3.add(steak, fat, bone);
-      g3.position.set(x, supportHeight(x, z, 0.1), z);
-      const g = makeGrabbable(g3, 0.06);
-      g.name = 'Vlees'; g.food = 40;
-      return g;
-    }
+    const spawnMeat = (x, z) => makeItem('meat', x, z);
     function removeGrabbable(g) {
       detach(g);
       g.obj.removeFromParent();
@@ -1830,7 +1907,10 @@
 
     const MAX_LIVES = 3, HUNGER_RATE = 100 / 300;   // full to empty in 5 minutes
     const STARVE_EVERY = 20;                         // at 0 hunger you lose a life every 20 s
+    const START_COINS = 10;
+    let coins = START_COINS;
     let lives = MAX_LIVES, hunger = 100, starveTimer = 0, invuln = 0, dead = false, hurtFlash = 0;
+    const coinsEl = document.getElementById('coins');
     const heartsEl = document.getElementById('hearts'), hungerEl = document.getElementById('hunger');
     const deadEl = document.getElementById('dead'), statusEl = document.getElementById('status');
 
@@ -1857,10 +1937,11 @@
 
     let hudKey = '';
     function drawStatus() {
-      const key = lives + ':' + Math.ceil(hunger / 5);
+      const key = lives + ':' + Math.ceil(hunger / 5) + ':' + coins;
       if (key === hudKey) return;
       hudKey = key;
       heartsEl.textContent = '♥'.repeat(lives) + '♡'.repeat(MAX_LIVES - lives);
+      coinsEl.textContent = coins + ' munten';
       hungerEl.style.width = hunger + '%';
       hungerEl.style.background = hunger < 25 ? '#e04030' : '#e0a030';
       const c = hudCanvas.getContext('2d');
@@ -1868,6 +1949,8 @@
       c.fillStyle = 'rgba(0,0,0,0.55)'; c.beginPath(); c.roundRect(0, 0, 256, 72, 14); c.fill();
       c.font = '30px system-ui'; c.fillStyle = '#e23b3b';
       c.fillText('♥'.repeat(lives) + '♡'.repeat(MAX_LIVES - lives), 12, 34);
+      c.font = 'bold 24px system-ui'; c.fillStyle = '#ffd34d'; c.textAlign = 'right';
+      c.fillText(coins + ' munten', 244, 32); c.textAlign = 'left';
       c.fillStyle = 'rgba(255,255,255,0.25)'; c.fillRect(12, 46, 232, 14);
       c.fillStyle = hunger < 25 ? '#e04030' : '#e0a030'; c.fillRect(12, 46, 232 * hunger / 100, 14);
       hudTex.needsUpdate = true;
@@ -1896,7 +1979,7 @@
       setTimeout(() => { resetScene(); }, 3000);
     }
     function resetSurvival() {
-      lives = MAX_LIVES; hunger = 100; starveTimer = 0; invuln = 0; hurtFlash = 0;
+      lives = MAX_LIVES; hunger = 100; starveTimer = 0; invuln = 0; hurtFlash = 0; coins = START_COINS;
       dead = false; deadEl.hidden = true; deathPanel.visible = false;
       drawStatus();
     }
@@ -1934,6 +2017,234 @@
       drawStatus();
     }
     drawStatus();
+
+    // ---------- Items: stackable things (wood, food) ----------
+    const lam = c => new THREE.MeshLambertMaterial({ color: c });
+    const at = (m, x, y, z) => (m.position.set(x, y, z), m);
+    function steak(meat, fat) {
+      const g = new THREE.Group();
+      g.add(at(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.05, 0.12), lam(meat)), 0, 0.025, 0),
+            at(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.051, 0.025), lam(fat)), 0, 0.025, 0.06));
+      const bone = at(new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 6), lam(0xf4f0e6)), 0.11, 0.03, 0);
+      bone.rotation.z = Math.PI / 2; g.add(bone);
+      return g;
+    }
+    const ITEMS = {
+      wood:    { name: 'Hout', height: 0.14, build() {
+                   const g = new THREE.Group(), cut = lam(0xd9b27a);
+                   const m = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.075, 0.45, 9), [lam(0x6b4526), cut, cut]);
+                   m.rotation.z = Math.PI / 2; m.position.y = 0.07; g.add(m); return g; } },
+      meat:    { name: 'Vlees', food: 40, height: 0.06, build: () => steak(0x9b2f2f, 0xf0d8c8) },
+      cooked:  { name: 'Gebakken vlees', food: 70, height: 0.06, build: () => steak(0x6b3a1e, 0xd9b48a) },
+      bread:   { name: 'Brood', food: 30, height: 0.08, build() {
+                   const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), lam(0xc98a3e)), 0, 0.04, 0);
+                   m.scale.set(1.2, 0.45, 0.6); g.add(m); return g; } },
+      pie:     { name: 'Taart', food: 60, height: 0.06, build() {
+                   const g = new THREE.Group();
+                   g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.05, 16), lam(0xd9a05b)), 0, 0.025, 0),
+                         at(new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 16), lam(0x8b1e3f)), 0, 0.052, 0));
+                   return g; } },
+      apple:   { name: 'Appel', food: 12, height: 0.1, build() {
+                   const g = new THREE.Group();
+                   g.add(at(new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), lam(0xc0281e)), 0, 0.045, 0),
+                         at(new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.03, 4), lam(0x4a3020)), 0, 0.1, 0));
+                   return g; } },
+      cheese:  { name: 'Kaas', food: 25, height: 0.07, build() {
+                   const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.07, 3), lam(0xf2c94c)), 0, 0.035, 0);
+                   g.add(m); return g; } },
+      sausage: { name: 'Worst', food: 35, height: 0.05, build() {
+                   const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.14, 4, 8), lam(0x8b3a2a)), 0, 0.025, 0);
+                   m.rotation.z = Math.PI / 2; g.add(m); return g; } },
+    };
+    function makeItem(type, x, z, maxY = 10) {
+      const spec = ITEMS[type], obj = spec.build();
+      obj.position.set(x, supportHeight(x, z, maxY), z);
+      const g = makeGrabbable(obj, spec.height);
+      Object.assign(g, { name: spec.name, type, stack: true, food: spec.food || 0, armed: true });
+      return g;
+    }
+
+    // ---------- Walk over things to pick them up ----------
+    let toastTimer = 0;
+    const toastEl = document.getElementById('toast');
+    function toast(msg) {
+      toastEl.textContent = msg; toastEl.classList.add('show');
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
+    }
+    let fullWarned = 0;
+    function updatePickup(head) {
+      if (dead) return;
+      const feet = dolly.position.y;
+      fullWarned = Math.max(0, fullWarned - 1 / 60);
+      for (let i = grabbables.length - 1; i >= 0; i--) {
+        const g = grabbables[i];
+        if (g.held || g.stored || !g.resting || !(g.stack || g.dropped)) continue;
+        const p = g.obj.position, d = Math.hypot(p.x - head.x, p.z - head.z);
+        if (!g.armed) { if (d > 1.3) g.armed = true; continue; }
+        if (d > 0.65 || p.y - feet > 0.5 || p.y - feet < -0.4) continue;
+        const name = g.name;
+        if (stash(g)) {
+          blip(700, 1100, 0.09, 0.35, 'sine');
+          for (const grip of grips) buzz(grip, 0.2, 30);
+          toast('+1 ' + name);
+        } else if (!fullWarned) {
+          fullWarned = 2;
+          toast('Je inventory zit vol');
+          blip(200, 150, 0.15, 0.3, 'square');
+        }
+      }
+    }
+
+    // ---------- Market: food stalls and other shops ----------
+    const shops = [], shopPanels = [];
+    const shopHover = { desktop: null };
+    const PANEL_W = 512, PANEL_H = 384, ROW0 = 90, ROW_STEP = 76, ROW_HT = 68;
+    const marketFloor = new THREE.Mesh(new THREE.PlaneGeometry(MARKET.x1 - MARKET.x0, MARKET.z1 - MARKET.z0), lam(0xb3a07e));
+    marketFloor.rotation.x = -Math.PI / 2;
+    marketFloor.position.set((MARKET.x0 + MARKET.x1) / 2, 0.004, (MARKET.z0 + MARKET.z1) / 2);
+    scene.add(marketFloor);
+
+    function makeShop(name, color, cx, cz, offers) {
+      const face = Math.sign(ROAD_Z - cz);              // the stall faces the road
+      const colorMat = lam(color);
+      surface(box(2.4, 1.0, 0.7, cx, 0.5, cz, mat.wood));
+      box(2.5, 0.05, 0.8, cx, 1.025, cz, colorMat, false);
+      for (const sx of [-1.2, 1.2]) for (const dz of [0.35, -1.4])
+        box(0.09, 2.6, 0.09, cx + sx, 1.3, cz + face * dz, mat.wood, false);
+      const awning = box(2.9, 0.06, 2.3, cx, 2.62, cz - face * 0.5, colorMat, false);
+      awning.rotation.x = face * 0.12;
+      // the vendor behind the counter
+      const skin = lam(0xe0b08a), body = at(new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.9, 10), lam(0xf2f2f2)), cx - 0.3, 0.95, cz - face * 0.75);
+      const head = at(new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), skin), cx - 0.3, 1.55, cz - face * 0.75);
+      const apron = at(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.5, 0.02), colorMat), cx - 0.3, 0.95, cz - face * (0.75 - 0.23));
+      scene.add(body, head, apron);
+      circleColliders.push({ x: cx - 0.3, z: cz - face * 0.75, r: 0.3 });
+      // the sign board you point at to buy/sell
+      const sx = cx + 1.95, sz = cz + face * 0.2;
+      box(0.08, 1.1, 0.08, sx, 0.55, sz, mat.wood, false);
+      circleColliders.push({ x: sx, z: sz, r: 0.1 });
+      const canvas = document.createElement('canvas'); canvas.width = PANEL_W; canvas.height = PANEL_H;
+      const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.9), new THREE.MeshBasicMaterial({ map: tex }));
+      panel.position.set(sx, 1.55, sz + face * 0.03);
+      panel.rotation.y = face > 0 ? 0 : Math.PI;
+      const back = box(1.26, 0.96, 0.03, sx, 1.55, sz - face * 0.0, mat.wood, false);
+      scene.add(panel);
+      const shop = { name, color, cx, cz, face, offers, panel, canvas, tex, hover: -1, msg: '', msgUntil: 0, key: '' };
+      panel.userData.shop = shop;
+      shops.push(shop); shopPanels.push(panel);
+      drawShop(shop);
+      return shop;
+    }
+    function drawShop(s) {
+      const c = s.canvas.getContext('2d');
+      c.fillStyle = '#2b2118'; c.fillRect(0, 0, PANEL_W, PANEL_H);
+      c.fillStyle = '#' + new THREE.Color(s.color).getHexString(); c.fillRect(0, 0, PANEL_W, 76);
+      c.fillStyle = '#fff'; c.font = 'bold 40px system-ui'; c.textBaseline = 'middle';
+      c.fillText(s.name, 20, 40);
+      c.font = 'bold 26px system-ui'; c.fillStyle = '#ffe58a'; c.textAlign = 'right';
+      c.fillText(coins + ' munten', PANEL_W - 18, 42); c.textAlign = 'left';
+      s.offers.forEach((o, r) => {
+        const y = ROW0 + r * ROW_STEP;
+        c.fillStyle = r === s.hover ? '#5f8a3a' : '#43362a';
+        c.beginPath(); c.roundRect(14, y, PANEL_W - 28, ROW_HT, 10); c.fill();
+        c.fillStyle = '#fff'; c.font = '27px system-ui';
+        c.fillText(o.label(), 30, y + ROW_HT / 2 + 1);
+      });
+      if (s.msg && performance.now() < s.msgUntil) {
+        c.fillStyle = '#ffd34d'; c.font = 'bold 26px system-ui'; c.textAlign = 'center';
+        c.fillText(s.msg, PANEL_W / 2, PANEL_H - 30); c.textAlign = 'left';
+      }
+      s.tex.needsUpdate = true;
+    }
+    const nm = t => ITEMS[t].name.toLowerCase();
+    const buy = (type, price) => ({
+      label: () => `Koop ${nm(type)} — ${price} munt${price > 1 ? 'en' : ''}`,
+      run(s) {
+        if (coins < price) return 'Te weinig munten';
+        coins -= price;
+        if (!addToInventory(type, 1)) { makeItem(type, s.cx + (Math.random() - 0.5) * 1.6, s.cz, 1.2); return 'Inventory vol: ligt op de toonbank'; }
+        return `Gekocht: ${nm(type)}`;
+      } });
+    const sell = (type, price, all) => ({
+      label: () => all ? `Verkoop al je ${nm(type)} (${countOf(type)}) — ${countOf(type) * price}`
+                       : `Verkoop 1 ${nm(type)} — ${price} munt${price > 1 ? 'en' : ''}`,
+      run() {
+        const n = takeItems(type, all ? countOf(type) : 1);
+        if (!n) return `Je hebt geen ${nm(type)}`;
+        coins += n * price;
+        return `Verkocht: ${n} ${nm(type)} (+${n * price})`;
+      } });
+    const cook = {
+      label: () => `Bak je vlees — 1 munt (je hebt ${countOf('meat')})`,
+      run(s) {
+        if (!countOf('meat')) return 'Je hebt geen rauw vlees';
+        if (coins < 1) return 'Te weinig munten';
+        coins -= 1; takeItems('meat', 1);
+        if (!addToInventory('cooked', 1)) makeItem('cooked', s.cx, s.cz, 1.2);
+        return 'Lekker gebakken!';
+      } };
+    // three food stalls on one side of the road, two other shops on the other
+    makeShop('Bakker', 0xc77d2e, 30, 5.2, [buy('bread', 3), buy('pie', 8)]);
+    makeShop('Fruit & kaas', 0x4f9a3c, 36.5, 5.2, [buy('apple', 1), buy('cheese', 4)]);
+    makeShop('Grill', 0xb8382c, 43, 5.2, [buy('sausage', 4), cook]);
+    makeShop('Houthandel', 0x7a5530, 32, 14.8, [sell('wood', 2), sell('wood', 2, true)]);
+    makeShop('Slager', 0x9c2a3a, 40, 14.8, [sell('meat', 3), sell('meat', 3, true), buy('meat', 5)]);
+
+    function useOffer({ shop, row }) {
+      resumeAudio?.();
+      const msg = shop.offers[row].run(shop);
+      shop.msg = msg; shop.msgUntil = performance.now() + 2200;
+      const ok = !/^(Te weinig|Je hebt geen)/.test(msg);
+      ok ? blip(900, 1300, 0.12, 0.3, 'triangle') : blip(220, 160, 0.18, 0.3, 'square');
+      if (!renderer.xr.isPresenting) toast(msg);
+      drawStatus();
+    }
+    const shopRay = new THREE.Raycaster();
+    shopRay.far = 4;
+    function panelRow(hit) {
+      const py = (1 - hit.uv.y) * PANEL_H, r = Math.floor((py - ROW0) / ROW_STEP);
+      const s = hit.object.userData.shop;
+      return r >= 0 && r < s.offers.length && py - ROW0 - r * ROW_STEP < ROW_HT ? { shop: s, row: r } : null;
+    }
+    function updateShops() {
+      for (const s of shops) s.hover = -1;
+      shopHover.desktop = null;
+      camera.getWorldPosition(_hv);
+      const near = shops.some(s => Math.hypot(s.cx - _hv.x, s.cz - _hv.z) < 8);
+      if (renderer.xr.isPresenting) {
+        controllers.forEach((ctrl, i) => {
+          ctrl.userData.shop = null;
+          if (menuOpen) return;
+          let hit = null;
+          if (near) {
+            _rot.extractRotation(ctrl.matrixWorld);
+            shopRay.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+            shopRay.ray.direction.set(0, 0, -1).applyMatrix4(_rot);
+            hit = shopRay.intersectObjects(shopPanels)[0];
+          }
+          const sel = hit && panelRow(hit);
+          rays[i].visible = !!hit;
+          if (hit) rays[i].scale.z = hit.distance;
+          if (sel) { ctrl.userData.shop = sel; sel.shop.hover = sel.row; }
+        });
+      } else if (near && document.pointerLockElement === renderer.domElement && !menuOpen) {
+        shopRay.setFromCamera(CENTER, camera);
+        const hit = shopRay.intersectObjects(shopPanels)[0];
+        const sel = hit && panelRow(hit);
+        if (sel) {
+          shopHover.desktop = sel; sel.shop.hover = sel.row;
+          actionLabel.textContent = 'Klik: ' + sel.shop.offers[sel.row].label();
+          if (desktop.ghost) desktop.ghost.visible = false;
+        }
+      }
+      if (!near) return;
+      const now = performance.now();
+      for (const s of shops) {
+        const key = s.hover + '|' + coins + '|' + s.offers.map(o => o.label()).join() + '|' + (now < s.msgUntil ? s.msg : '');
+        if (key !== s.key) { s.key = key; drawShop(s); }
+      }
+    }
 
     // ---------- Menu (desktop: M, VR: A) ----------
     // The Quest menu (≡) button is reserved by the system and never reaches WebXR pages, so A opens this menu.
@@ -2031,7 +2342,11 @@
       ctrl.addEventListener('select', () => {
         if (menuOpen && ctrl.userData.hover >= 0) runMenuAction(VR_ITEMS[ctrl.userData.hover].action);
       });
-      ctrl.addEventListener('selectstart', () => { if (!menuOpen && grips[i].userData.held === gun) shootFromGun(grips[i]); });
+      ctrl.addEventListener('selectstart', () => {
+        if (menuOpen) return;
+        if (ctrl.userData.shop) { useOffer(ctrl.userData.shop); buzz(grips[i], 0.4, 40); return; }
+        if (grips[i].userData.held === gun) shootFromGun(grips[i]);
+      });
       dolly.add(ctrl);
       controllers.push(ctrl); rays.push(ray);
     }
@@ -2061,10 +2376,11 @@
       desktopLetGo('drop');
       closeRing(false);
       inventory.fill(null);
-      for (const g of grabbables.filter(g => g.food)) removeGrabbable(g);   // meat disappears
+      for (const g of grabbables.filter(g => g.stack)) removeGrabbable(g);  // loose wood/food disappears
       for (const g of grabbables) {
         detach(g);
         g.stored = false;
+        g.dropped = false;
         if (g === axe || g === gun) continue;
         if (g.obj.parent !== scene) scene.attach(g.obj);
         g.obj.position.copy(g.home.position);
@@ -2247,6 +2563,8 @@
       updateAnimals(dt, head.x, head.z);
       updateSurvival(dt);
       updateShots(dt);
+      updatePickup(head);
+      updateShops();
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
     });
