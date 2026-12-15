@@ -9,7 +9,8 @@
     #hint {
       position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
       color: #fff; background: rgba(0,0,0,.55); padding: 18px 24px; border-radius: 10px;
-      text-align: center; line-height: 1.5; pointer-events: none; font-size: 15px;
+      text-align: center; line-height: 1.45; pointer-events: none; font-size: 13px;
+      max-width: min(720px, 90vw); max-height: 70vh; overflow: hidden;
     }
     #hint b { font-size: 18px; }
     #crosshair { position: fixed; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px;
@@ -24,6 +25,15 @@
     #menu button:hover { background: #558a4e; }
     #hotbar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); display: flex; gap: 6px;
       pointer-events: none; font-size: 13px; color: #fff; }
+    #status { position: fixed; left: 14px; top: 12px; color: #fff; font-size: 13px; pointer-events: none;
+      text-shadow: 0 1px 3px #000; }
+    #hearts { font-size: 22px; letter-spacing: 2px; color: #e23b3b; }
+    #status .bar { width: 150px; height: 10px; margin: 4px 0 2px; background: rgba(0, 0, 0, .45); border-radius: 5px; overflow: hidden; }
+    #hunger { height: 100%; width: 100%; background: #e0a030; transition: width .3s; }
+    #dead { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: rgba(90, 0, 0, .75); color: #fff; font-size: 40px; font-weight: bold; z-index: 20; pointer-events: none; }
+    #dead small { font-size: 16px; font-weight: normal; margin-top: 8px; }
+    #dead[hidden] { display: none; }
     #hotbar span { background: rgba(0, 0, 0, .5); padding: 6px 10px; border-radius: 6px; min-width: 60px; text-align: center; }
     #hotbar span.key { min-width: 0; background: rgba(0, 0, 0, .3); }
     #hotbar[hidden] { display: none; }
@@ -45,13 +55,16 @@
     Klik om rond te kijken<br />
     WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
-    1 / 2 / 3: uit je inventory pakken · R: opbergen · met de bijl: klik = hakken<br />
+    1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · vlees: klik = eten<br />
+    Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
     Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom</small>
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · vlees: naar je mond brengen = eten</small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
   <div id="hotbar"></div>
+  <div id="status"><div id="hearts"></div><div class="bar"><div id="hunger"></div></div><small>Honger</small></div>
+  <div id="dead" hidden>Je bent dood…<small>De wereld begint opnieuw</small></div>
   <div id="menu" hidden>
     <b>Menu</b>
     <button data-action="resume">Verder spelen</button>
@@ -602,6 +615,7 @@
           }
         }
         for (const c of circleColliders) {
+          if (c.off) continue;
           const dx = p.x - c.x, dz = p.z - c.z, min = PLAYER_RADIUS + c.r;
           const d2 = dx * dx + dz * dz;
           if (d2 < min * min && d2 > 1e-8) {
@@ -684,7 +698,7 @@
       const g = nearest(grip);
       if (!g) return;
       if (g.held) g.held.userData.held = null;   // take it over from the other hand
-      if (g.handQuat) { grip.add(g.obj); g.obj.position.copy(g.handPos); g.obj.quaternion.copy(g.handQuat); } // tools snap into your hand
+      if (g.handQuat) { handParent(grip, g).add(g.obj); g.obj.position.copy(g.handPos); g.obj.quaternion.copy(g.handQuat); } // tools snap into your hand
       else grip.attach(g.obj);                   // other things keep their world position/rotation
       g.held = grip; g.resting = false;
       g.obj.getWorldPosition(g.lastPos); g.vel.set(0, 0, 0);
@@ -864,6 +878,12 @@
           desktop.catHover = true;
           text = desktop.petting ? 'Prrrr…' : 'Muisknop vasthouden: aaien';
         }
+      } else if (held === gun) {
+        desktop.ghost.visible = false;
+        text = 'Klik: schieten · R: opbergen · Rechtsklik: gooien';
+      } else if (held.food) {
+        desktop.ghost.visible = false;
+        text = 'Klik: eten · R: opbergen · Rechtsklik: gooien';
       } else if (held === axe) {
         // the axe is a tool: click swings it; a trunk within reach gets chopped
         desktop.chopTarget = (hit && hit.object === trunks && hit.distance <= CHOP_REACH) ? trees[hit.instanceId] : null;
@@ -891,6 +911,8 @@
       const held = camera.userData.held;
       if (e.button === 0) {
         if (held === axe) desktopChop();
+        else if (held === gun) { raycaster.setFromCamera(CENTER, camera); shoot(raycaster.ray.origin, raycaster.ray.direction, null); }
+        else if (held && held.food) eat(held);
         else if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
         else if (desktop.hover) desktopPickUp(desktop.hover);
         else if (desktop.catHover) desktop.petting = true;
@@ -1204,7 +1226,8 @@
     grabbables[0].name = 'Plant'; grabbables[1].name = 'Kaars';
 
     // ---------- Inventory: 3 slots (+ whatever is in your hand) ----------
-    const inventory = [null, null, null];
+    const SLOTS = 5;
+    const inventory = new Array(SLOTS).fill(null);
     const hotbar = document.getElementById('hotbar');
 
     function detach(g) {
@@ -1220,8 +1243,11 @@
       inventory[slot] = g;
       updateHotbar();
     }
+    function handParent(grip, g) {             // aimed tools go in the controller's pointing space
+      return g.aimTool ? controllers[grips.indexOf(grip)] : grip;
+    }
     function putInHand(g, grip) {
-      grip.add(g.obj);
+      handParent(grip, g).add(g.obj);
       g.obj.position.copy(g.handPos || ITEM_HAND_POS);
       g.obj.quaternion.copy(g.handQuat || ITEM_HAND_QUAT);
       g.held = grip; g.resting = false; grip.userData.held = g;
@@ -1275,16 +1301,16 @@
     const ring = new THREE.Group();
     ring.visible = false;
     scene.add(ring);
-    const SLICE = (Math.PI * 2) / 3;
-    const sliceCenter = i => Math.PI / 2 + i * SLICE;           // 0 = top, 1 = bottom left, 2 = bottom right
+    const SLICE = (Math.PI * 2) / SLOTS;
+    const sliceCenter = i => Math.PI / 2 + i * SLICE;           // 0 = top, then counter-clockwise
     const slices = [], iconHolders = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < SLOTS; i++) {
       const m = new THREE.Mesh(
         new THREE.RingGeometry(0.035, 0.15, 20, 1, sliceCenter(i) - SLICE / 2 + 0.04, SLICE - 0.08),
         new THREE.MeshBasicMaterial({ color: 0x1e2a1e, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
       ring.add(m); slices.push(m);
       const holder = new THREE.Group();
-      holder.position.set(Math.cos(sliceCenter(i)) * 0.095, Math.sin(sliceCenter(i)) * 0.095, 0.02);
+      holder.position.set(Math.cos(sliceCenter(i)) * 0.1, Math.sin(sliceCenter(i)) * 0.1, 0.02);
       ring.add(holder); iconHolders.push(holder);
     }
     function makeIcon(g) {                      // small spinning copy of the item
@@ -1295,7 +1321,7 @@
       clone.position.set(0, 0, 0); clone.rotation.set(0, 0, 0); clone.scale.set(1, 1, 1);
       clone.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(clone), size = box.getSize(new THREE.Vector3());
-      const k = 0.075 / Math.max(size.x, size.y, size.z);
+      const k = 0.06 / Math.max(size.x, size.y, size.z);
       clone.scale.setScalar(k);
       clone.position.copy(box.getCenter(new THREE.Vector3())).multiplyScalar(-k);
       const pivot = new THREE.Group();
@@ -1332,7 +1358,7 @@
       }
       if (angle === null) return -1;
       const a = ((angle - Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
-      return Math.round(a / SLICE) % 3;
+      return Math.round(a / SLICE) % SLOTS;
     }
     function updateRing(dt) {
       if (!inv.ringOpen) return;
@@ -1499,7 +1525,7 @@
     }
     addEventListener('keydown', e => {
       if (renderer.xr.isPresenting || menuOpen || e.repeat) return;
-      const n = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
+      const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
       if (n >= 0) swapAt(n, camera);
       if (e.code === 'KeyR') storeFirstFree(camera);
     });
@@ -1513,6 +1539,401 @@
         setTreeMatrix(tree);
       }
     }
+
+    // ---------- Gun ----------
+    const gunObj = new THREE.Group();
+    {
+      const wood = new THREE.MeshLambertMaterial({ color: 0x7a4a26 }), metal = new THREE.MeshLambertMaterial({ color: 0x3a3d42 });
+      const add = (geo, m, x, y, z) => { const mesh = new THREE.Mesh(geo, m); mesh.position.set(x, y, z); gunObj.add(mesh); return mesh; };
+      add(new THREE.BoxGeometry(0.045, 0.06, 0.34), metal, 0, 0.075, -0.05);              // body
+      add(new THREE.BoxGeometry(0.045, 0.09, 0.26), wood, 0, 0.055, 0.23);                // stock
+      add(new THREE.BoxGeometry(0.035, 0.08, 0.045), wood, 0, 0.03, 0.06);                // pistol grip
+      const barrel = add(new THREE.CylinderGeometry(0.011, 0.011, 0.4, 8), metal, 0, 0.088, -0.41);
+      barrel.rotation.x = Math.PI / 2;
+      add(new THREE.BoxGeometry(0.01, 0.02, 0.01), metal, 0, 0.11, -0.58);                // front sight
+    }
+    const gun = makeGrabbable(gunObj, 0.12);
+    gun.name = 'Geweer';
+    gun.aimTool = true;
+    gun.grabDist = 0.3;
+    gun.handQuat = new THREE.Quaternion();     // barrel along the controller's pointing direction (-Z)
+    gun.handPos = V(0, -0.07, 0.04);
+    const MUZZLE = V(0, 0.088, -0.62);
+    storeItem(gun, 1);                         // the gun starts in slot 2
+
+    // ---------- Shooting ----------
+    const shotBus = actx.createGain();
+    const shotAudio = new THREE.Audio(listener);
+    shotAudio.setNodeSource(shotBus);
+    function bang() {
+      const t = actx.currentTime;
+      const src = actx.createBufferSource(); src.buffer = noiseBuf;
+      const f = actx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(4000, t); f.frequency.exponentialRampToValueAtTime(300, t + 0.3);
+      const env = actx.createGain(); env.gain.setValueAtTime(1.2, t); env.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      src.connect(f).connect(env).connect(shotBus); src.start(t); src.stop(t + 0.4);
+      const o = actx.createOscillator(); o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.2);
+      const e2 = actx.createGain(); e2.gain.setValueAtTime(0.9, t); e2.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      o.connect(e2).connect(shotBus); o.start(t); o.stop(t + 0.3);
+    }
+    function blip(f0, f1, dur, vol, type = 'sine', bus = shotBus) {
+      const t = actx.currentTime, o = actx.createOscillator(), e = actx.createGain();
+      o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(e).connect(bus); o.start(t); o.stop(t + dur + 0.02);
+    }
+
+    const shotRay = new THREE.Raycaster();
+    shotRay.far = 80;
+    const tracerGeo = new THREE.BufferGeometry().setFromPoints([V(0, 0, 0), V(0, 0, 0)]);
+    const tracer = new THREE.Line(tracerGeo, new THREE.LineBasicMaterial({ color: 0xfff2b0 }));
+    tracer.frustumCulled = false; tracer.visible = false;
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd060 }));
+    flash.visible = false;
+    scene.add(tracer, flash);
+    let shotCooldown = 0, tracerTime = 0;
+    const SHOT_COOLDOWN = 0.4;
+
+    function shootFromGun(grip) {
+      const o = gun.obj.localToWorld(MUZZLE.clone());
+      const d = V(0, 0, -1).transformDirection(gun.obj.matrixWorld);
+      shoot(o, d, grip);
+    }
+    function shoot(origin, dir, grip) {
+      if (shotCooldown > 0 || dead) return;
+      shotCooldown = SHOT_COOLDOWN;
+      bang();
+      if (grip) buzz(grip, 1.0, 80);
+      shotRay.set(origin, dir);
+      const hit = shotRay.intersectObjects(scene.children, true).find(h =>
+        h.object.visible && h.object !== tracer && h.object !== flash && !isInside(h.object, dolly) &&
+        !isInside(h.object, gun.obj) && !isInside(h.object, ring));
+      const end = hit ? hit.point : origin.clone().addScaledVector(dir, 60);
+      const pos = tracerGeo.attributes.position;
+      const start = gun.held && gun.held !== camera ? gun.obj.localToWorld(MUZZLE.clone()) : origin.clone().add(V(0, -0.15, 0));
+      pos.setXYZ(0, start.x, start.y, start.z); pos.setXYZ(1, end.x, end.y, end.z); pos.needsUpdate = true;
+      tracer.visible = true; flash.visible = true; flash.position.copy(start); tracerTime = 0.06;
+      // a shot scares the deer nearby
+      for (const a of animals) if (a.kind === 'deer' && a.state !== 'dead' && Math.hypot(a.x - origin.x, a.z - origin.z) < 30) { a.state = 'flee'; a.timer = 6; }
+      if (hit) { const a = animalOf(hit.object); if (a) hurtAnimal(a); }
+    }
+    function updateShots(dt) {
+      shotCooldown = Math.max(0, shotCooldown - dt);
+      if (tracerTime > 0) { tracerTime -= dt; if (tracerTime <= 0) { tracer.visible = false; flash.visible = false; } }
+    }
+
+    // ---------- Animals: bears and deer live in the forest ----------
+    function coloredBox(w, h, d, x, y, z, color, rx = 0) {
+      const g = new THREE.BoxGeometry(w, h, d);
+      if (rx) g.rotateX(rx);
+      g.translate(x, y, z);
+      const c = new THREE.Color(color), col = new Float32Array(g.attributes.position.count * 3);
+      for (let i = 0; i < col.length; i += 3) { col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return g;
+    }
+    const animalMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    function buildAnimal(kind, stag) {
+      const root = new THREE.Group(), parts = [];
+      let legW, legH, legPos;
+      if (kind === 'bear') {
+        const fur = 0x4a3222, dark = 0x111111, muzzle = 0x7a5a40;
+        parts.push(coloredBox(0.8, 0.75, 1.5, 0, 0.88, 0, fur), coloredBox(0.5, 0.45, 0.5, 0, 1.08, 0.9, fur),
+                   coloredBox(0.26, 0.2, 0.26, 0, 1.0, 1.22, muzzle), coloredBox(0.1, 0.07, 0.05, 0, 1.05, 1.36, dark),
+                   coloredBox(0.12, 0.12, 0.08, -0.17, 1.34, 0.85, fur), coloredBox(0.12, 0.12, 0.08, 0.17, 1.34, 0.85, fur),
+                   coloredBox(0.06, 0.06, 0.03, -0.12, 1.15, 1.15, dark), coloredBox(0.06, 0.06, 0.03, 0.12, 1.15, 1.15, dark));
+        legW = 0.24; legH = 0.62; legPos = [[-0.27, 0.5], [0.27, 0.5], [-0.27, -0.5], [0.27, -0.5]];
+      } else {
+        const fur = 0x9a6a3f, belly = 0xd9c3a0, dark = 0x1a1a1a, antler = 0xd8c8a8;
+        parts.push(coloredBox(0.42, 0.45, 1.05, 0, 1.05, 0, fur), coloredBox(0.36, 0.12, 0.9, 0, 0.84, 0, belly),
+                   coloredBox(0.17, 0.55, 0.2, 0, 1.4, 0.52, fur, -0.5), coloredBox(0.2, 0.2, 0.38, 0, 1.66, 0.72, fur),
+                   coloredBox(0.08, 0.06, 0.06, 0, 1.62, 0.92, dark), coloredBox(0.05, 0.14, 0.08, -0.12, 1.8, 0.62, fur),
+                   coloredBox(0.05, 0.14, 0.08, 0.12, 1.8, 0.62, fur), coloredBox(0.1, 0.12, 0.05, 0, 1.15, -0.54, belly));
+        if (stag) for (const sx of [-1, 1]) {
+          parts.push(coloredBox(0.03, 0.32, 0.03, sx * 0.08, 1.92, 0.66, antler), coloredBox(0.03, 0.03, 0.2, sx * 0.1, 2.02, 0.7, antler),
+                     coloredBox(0.15, 0.03, 0.03, sx * 0.16, 1.98, 0.6, antler));
+        }
+        legW = 0.08; legH = 0.85; legPos = [[-0.14, 0.38], [0.14, 0.38], [-0.14, -0.38], [0.14, -0.38]];
+      }
+      root.add(new THREE.Mesh(mergeGeometries(parts), animalMat));
+      const legGeo = coloredBox(legW, legH, legW, 0, -legH / 2, 0, kind === 'bear' ? 0x3d291c : 0x8a5c36);
+      const legs = legPos.map(([x, z]) => { const l = new THREE.Mesh(legGeo, animalMat); l.position.set(x, legH, z); root.add(l); return l; });
+      return { root, legs };
+    }
+
+    const ANIMAL = {
+      bear: { hp: 3, walk: 0.9, run: 3.0, radius: 0.6, meat: 2, see: 14 },
+      deer: { hp: 1, walk: 1.2, run: 4.5, radius: 0.4, meat: 1, see: 5 },
+    };
+    const animals = [];
+    let aseed = 99;
+    const arand = () => ((aseed = (aseed * 16807) % 2147483647) / 2147483647);
+    const houseNoGo = new THREE.Box3(new THREE.Vector3(left - 1.2, 0, back - 1.2), new THREE.Vector3(right + 1.2, 3, front + 1.2));
+    const inForest = (x, z) => x < CITY.x0 - 10 && x > BOUNDS.x0 + 3 && z > BOUNDS.z0 + 3 && z < BOUNDS.z1 - 3 &&
+                               Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9;
+    function randomForestSpot(awayFrom, minDist) {
+      for (let i = 0; i < 200; i++) {
+        const a = arand() * Math.PI * 2, r = 12 + arand() * 38, x = Math.cos(a) * r, z = Math.sin(a) * r - 4;
+        if (inForest(x, z) && (!awayFrom || Math.hypot(x - awayFrom.x, z - awayFrom.z) > minDist)) return [x, z];
+      }
+      return [-30, -30];
+    }
+    function spawnAnimal(a, awayFrom) {
+      const [x, z] = randomForestSpot(awayFrom, 25);
+      Object.assign(a, { x, z, hp: ANIMAL[a.kind].hp, state: 'idle', timer: 1 + arand() * 3, heading: arand() * 6.28,
+                         cooldown: 0, phase: 0, dead: 0, meatDone: false, off: false, target: null });
+      a.obj.visible = true;
+      a.obj.rotation.set(0, a.heading, 0);
+      a.obj.position.set(x, 0, z);
+    }
+    for (let k = 0; k < 10; k++) {
+      const kind = k < 4 ? 'bear' : 'deer';
+      const { root, legs } = buildAnimal(kind, kind === 'deer' && k % 2 === 0);
+      scene.add(root);
+      const a = { kind, obj: root, legs, r: ANIMAL[kind].radius, x: 0, z: 0 };
+      // its own positional sound (growls, snorts)
+      a.bus = actx.createGain();
+      const au = new THREE.PositionalAudio(listener);
+      au.setNodeSource(a.bus); au.setRefDistance(4); au.position.y = 1;
+      root.add(au);
+      animals.push(a);
+      circleColliders.push(a);                   // you can't walk through them (switched off when dead)
+      spawnAnimal(a, { x: 0, z: 4 });
+    }
+    const animalOf = obj => animals.find(a => isInside(obj, a.obj)) || null;
+
+    const growl = a => { blip(90, 55, 0.9, 0.8, 'sawtooth', a.bus); blip(70, 45, 0.9, 0.5, 'square', a.bus); };
+    const snort = a => { const t = actx.currentTime, s = actx.createBufferSource(); s.buffer = noiseBuf;
+      const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 700;
+      const e = actx.createGain(); e.gain.setValueAtTime(0.8, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      s.connect(f).connect(e).connect(a.bus); s.start(t); s.stop(t + 0.35); };
+    const yelp = a => blip(a.kind === 'bear' ? 220 : 700, a.kind === 'bear' ? 120 : 400, 0.35, 0.6, 'triangle', a.bus);
+
+    function hurtAnimal(a) {
+      if (a.state === 'dead') return;
+      a.hp--;
+      yelp(a);
+      if (a.hp <= 0) {
+        a.state = 'dead'; a.dead = 0; a.off = true;
+        return;
+      }
+      if (a.kind === 'bear') { a.state = 'chase'; growl(a); }
+      else { a.state = 'flee'; a.timer = 8; }
+    }
+
+    function moveAnimal(a, wantHeading, speed, dt) {
+      const diff = Math.atan2(Math.sin(wantHeading - a.heading), Math.cos(wantHeading - a.heading));
+      a.heading += THREE.MathUtils.clamp(diff, -3.5 * dt, 3.5 * dt);
+      const step = speed * dt * Math.max(0.2, Math.cos(diff));
+      let nx = a.x + Math.sin(a.heading) * step, nz = a.z + Math.cos(a.heading) * step;
+      // stay in the forest, out of the cabin, and around tree trunks
+      if (!inForest(nx, nz) && inForest(a.x, a.z)) { nx = a.x; nz = a.z; a.target = null; }
+      if (houseNoGo.containsPoint(_hv.set(nx, 1, nz))) { nx = a.x; nz = a.z; a.target = null; }
+      for (const t of trees) {
+        if (t.down) continue;
+        const dx = nx - t.x, dz = nz - t.z, d = Math.hypot(dx, dz), min = t.r + a.r;
+        if (d < min && d > 1e-4) { nx = t.x + dx / d * min; nz = t.z + dz / d * min; }
+      }
+      a.phase += step * (a.kind === 'bear' ? 5 : 4.5);
+      a.x = nx; a.z = nz;
+      return step;
+    }
+    const _hv = new THREE.Vector3();
+
+    function updateAnimals(dt, px, pz) {
+      const playerSafe = houseNoGo.containsPoint(_hv.set(px, 1, pz)) || !inForestish(px, pz);
+      for (const a of animals) {
+        const spec = ANIMAL[a.kind];
+        a.cooldown = Math.max(0, a.cooldown - dt);
+        if (a.state === 'dead') {
+          a.dead += dt;
+          a.obj.rotation.z = Math.min(Math.PI / 2, a.dead * 3);          // falls on its side
+          a.obj.position.y = Math.sin(a.obj.rotation.z) * (a.kind === 'bear' ? 0.35 : 0.2);
+          if (a.dead > 1 && !a.meatDone) {
+            a.meatDone = true;
+            for (let m = 0; m < spec.meat; m++) spawnMeat(a.x + (m - 0.5) * 0.5, a.z + 0.3);
+          }
+          if (a.dead > 12) a.obj.position.y -= (a.dead - 12) * 0.02;    // sinks away
+          if (a.dead > 16) a.obj.visible = false;
+          if (a.dead > 60) spawnAnimal(a, { x: px, z: pz });             // a new one, far from you
+          continue;
+        }
+        const dx = px - a.x, dz = pz - a.z, d = Math.hypot(dx, dz), toPlayer = Math.atan2(dx, dz);
+        let speed = 0;
+        if (a.state === 'idle' || a.state === 'wander') {
+          if (!playerSafe && !dead && d < spec.see) {
+            a.state = a.kind === 'bear' ? 'chase' : 'charge';
+            a.timer = 3;
+            a.kind === 'bear' ? growl(a) : snort(a);
+          } else if (a.state === 'idle') {
+            a.timer -= dt;
+            if (a.timer <= 0) {
+              const ang = arand() * Math.PI * 2, r = 4 + arand() * 10;
+              a.target = [a.x + Math.cos(ang) * r, a.z + Math.sin(ang) * r];
+              a.state = 'wander';
+            }
+          } else {
+            if (!a.target) { a.state = 'idle'; a.timer = 1; }
+            else {
+              const tx = a.target[0] - a.x, tz = a.target[1] - a.z;
+              if (Math.hypot(tx, tz) < 0.5) { a.state = 'idle'; a.timer = 2 + arand() * 5; a.target = null; }
+              else speed = moveAnimal(a, Math.atan2(tx, tz), spec.walk, dt);
+            }
+          }
+        } else if (a.state === 'chase' || a.state === 'charge') {
+          a.timer -= dt;
+          const giveUp = playerSafe || dead || d > (a.kind === 'bear' ? 24 : 12) || (a.kind === 'deer' && a.timer <= 0);
+          if (giveUp) { a.state = a.kind === 'deer' ? 'flee' : 'idle'; a.timer = 4; }
+          else if (d < (a.kind === 'bear' ? 1.6 : 1.4) && a.cooldown <= 0) {
+            hurtPlayer(a);
+            a.cooldown = 4;                     // gives you time to run or shoot
+            a.state = a.kind === 'bear' ? 'retreat' : 'flee';
+            a.timer = a.kind === 'bear' ? 2.5 : 8;
+            if (a.kind === 'bear') growl(a);
+          } else speed = moveAnimal(a, toPlayer, spec.run, dt);
+        } else if (a.state === 'retreat' || a.state === 'flee') {
+          a.timer -= dt;
+          speed = moveAnimal(a, toPlayer + Math.PI, a.state === 'flee' ? spec.run : 2, dt);
+          if (a.timer <= 0) a.state = a.state === 'retreat' && !playerSafe ? 'chase' : 'idle';
+        }
+        a.obj.position.set(a.x, 0, a.z);
+        a.obj.rotation.set(0, a.heading, 0);
+        const swing = speed > 0 ? Math.sin(a.phase) * (speed / dt > 2 ? 0.7 : 0.4) : 0;
+        a.legs.forEach((l, i) => (l.rotation.x = (i === 0 || i === 3) ? swing : -swing));
+      }
+    }
+    // the forest-ish area where animals notice you (not in the city)
+    const inForestish = (x, z) => x < CITY.x0 - 6;
+    function resetAnimals() { for (const a of animals) spawnAnimal(a, { x: 0, z: 4 }); }
+
+    // ---------- Meat, hunger, lives ----------
+    function spawnMeat(x, z) {
+      const g3 = new THREE.Group();
+      const steak = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.05, 0.12), new THREE.MeshLambertMaterial({ color: 0x9b2f2f }));
+      steak.position.y = 0.025;
+      const fat = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.051, 0.025), new THREE.MeshLambertMaterial({ color: 0xf0d8c8 }));
+      fat.position.set(0, 0.025, 0.06);
+      const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 6), new THREE.MeshLambertMaterial({ color: 0xf4f0e6 }));
+      bone.rotation.z = Math.PI / 2; bone.position.set(0.11, 0.03, 0);
+      g3.add(steak, fat, bone);
+      g3.position.set(x, supportHeight(x, z, 0.1), z);
+      const g = makeGrabbable(g3, 0.06);
+      g.name = 'Vlees'; g.food = 40;
+      return g;
+    }
+    function removeGrabbable(g) {
+      detach(g);
+      g.obj.removeFromParent();
+      const s = inventory.indexOf(g); if (s >= 0) inventory[s] = null;
+      grabbables.splice(grabbables.indexOf(g), 1);
+      updateHotbar();
+    }
+
+    const MAX_LIVES = 3, HUNGER_RATE = 100 / 300;   // full to empty in 5 minutes
+    const STARVE_EVERY = 20;                         // at 0 hunger you lose a life every 20 s
+    let lives = MAX_LIVES, hunger = 100, starveTimer = 0, invuln = 0, dead = false, hurtFlash = 0;
+    const heartsEl = document.getElementById('hearts'), hungerEl = document.getElementById('hunger');
+    const deadEl = document.getElementById('dead'), statusEl = document.getElementById('status');
+
+    // VR status: a small panel low in your view, plus a red flash when you're hurt
+    const hudCanvas = document.createElement('canvas');
+    hudCanvas.width = 256; hudCanvas.height = 72;
+    const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+    const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.045),
+                               new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false }));
+    hud.position.set(0, -0.3, -0.75); hud.rotation.x = -0.35; hud.renderOrder = 998; hud.visible = false;
+    camera.add(hud);
+    const deathCanvas = document.createElement('canvas');
+    deathCanvas.width = 512; deathCanvas.height = 160;
+    { const c = deathCanvas.getContext('2d'); c.fillStyle = '#fff'; c.textAlign = 'center'; c.font = 'bold 64px system-ui';
+      c.fillText('Je bent dood…', 256, 80); c.font = '28px system-ui'; c.fillText('De wereld begint opnieuw', 256, 130); }
+    const deathTex = new THREE.CanvasTexture(deathCanvas); deathTex.colorSpace = THREE.SRGBColorSpace;
+    const deathPanel = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.25),
+                                      new THREE.MeshBasicMaterial({ map: deathTex, transparent: true, depthTest: false }));
+    deathPanel.position.set(0, 0, -1.2); deathPanel.renderOrder = 1000; deathPanel.visible = false;
+    const redSphere = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12),
+                                     new THREE.MeshBasicMaterial({ color: 0x990000, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false }));
+    redSphere.renderOrder = 999; redSphere.visible = false;
+    camera.add(deathPanel, redSphere);
+
+    let hudKey = '';
+    function drawStatus() {
+      const key = lives + ':' + Math.ceil(hunger / 5);
+      if (key === hudKey) return;
+      hudKey = key;
+      heartsEl.textContent = '♥'.repeat(lives) + '♡'.repeat(MAX_LIVES - lives);
+      hungerEl.style.width = hunger + '%';
+      hungerEl.style.background = hunger < 25 ? '#e04030' : '#e0a030';
+      const c = hudCanvas.getContext('2d');
+      c.clearRect(0, 0, 256, 72);
+      c.fillStyle = 'rgba(0,0,0,0.55)'; c.beginPath(); c.roundRect(0, 0, 256, 72, 14); c.fill();
+      c.font = '30px system-ui'; c.fillStyle = '#e23b3b';
+      c.fillText('♥'.repeat(lives) + '♡'.repeat(MAX_LIVES - lives), 12, 34);
+      c.fillStyle = 'rgba(255,255,255,0.25)'; c.fillRect(12, 46, 232, 14);
+      c.fillStyle = hunger < 25 ? '#e04030' : '#e0a030'; c.fillRect(12, 46, 232 * hunger / 100, 14);
+      hudTex.needsUpdate = true;
+    }
+
+    function hurtPlayer(from) {
+      if (invuln > 0 || dead) return;
+      lives--; invuln = 2; hurtFlash = 1;
+      blip(240, 110, 0.25, 0.7, 'triangle');
+      for (const grip of grips) buzz(grip, 1.0, 250);
+      if (from) {                                // knocked back
+        camera.getWorldPosition(_hv);
+        const dx = _hv.x - from.x, dz = _hv.z - from.z, d = Math.hypot(dx, dz) || 1;
+        dolly.position.x += dx / d * 1.2; dolly.position.z += dz / d * 1.2;
+      }
+      if (lives <= 0) die();
+      drawStatus();
+    }
+    function die() {
+      dead = true;
+      deadEl.hidden = false;
+      deathPanel.visible = renderer.xr.isPresenting;
+      closeRing(false);
+      grips.forEach(release);
+      desktopLetGo('drop');
+      setTimeout(() => { resetScene(); }, 3000);
+    }
+    function resetSurvival() {
+      lives = MAX_LIVES; hunger = 100; starveTimer = 0; invuln = 0; hurtFlash = 0;
+      dead = false; deadEl.hidden = true; deathPanel.visible = false;
+      drawStatus();
+    }
+    function eat(g) {
+      hunger = Math.min(100, hunger + g.food);
+      for (let i = 0; i < 3; i++) setTimeout(() => blip(300 + Math.random() * 200, 150, 0.08, 0.4, 'square'), i * 150);
+      if (g.held && g.held !== camera) buzz(g.held, 0.3, 60);
+      removeGrabbable(g);
+      drawStatus();
+    }
+
+    const mouth = new THREE.Vector3();
+    function updateSurvival(dt) {
+      invuln = Math.max(0, invuln - dt);
+      if (!dead && !menuOpen) {
+        hunger = Math.max(0, hunger - HUNGER_RATE * dt);
+        if (hunger <= 0) {
+          starveTimer += dt;
+          if (starveTimer >= STARVE_EVERY) { starveTimer = 0; hurtPlayer(null); }
+        } else starveTimer = 0;
+      }
+      // VR: bring meat to your mouth to eat it
+      if (renderer.xr.isPresenting && !dead) {
+        camera.getWorldPosition(mouth); mouth.y -= 0.1;
+        for (const grip of grips) {
+          const g = grip.userData.held;
+          if (g && g.food && g.obj.getWorldPosition(_hv).distanceTo(mouth) < 0.18) eat(g);
+        }
+      }
+      hurtFlash = Math.max(0, hurtFlash - dt * 1.5);
+      const red = dead ? 0.8 : hurtFlash * 0.55;
+      redSphere.material.opacity = red; redSphere.visible = red > 0.01;
+      hud.visible = renderer.xr.isPresenting;
+      statusEl.hidden = renderer.xr.isPresenting;
+      drawStatus();
+    }
+    drawStatus();
 
     // ---------- Menu (desktop: M, VR: A) ----------
     // The Quest menu (≡) button is reserved by the system and never reaches WebXR pages, so A opens this menu.
@@ -1610,6 +2031,7 @@
       ctrl.addEventListener('select', () => {
         if (menuOpen && ctrl.userData.hover >= 0) runMenuAction(VR_ITEMS[ctrl.userData.hover].action);
       });
+      ctrl.addEventListener('selectstart', () => { if (!menuOpen && grips[i].userData.held === gun) shootFromGun(grips[i]); });
       dolly.add(ctrl);
       controllers.push(ctrl); rays.push(ray);
     }
@@ -1639,17 +2061,21 @@
       desktopLetGo('drop');
       closeRing(false);
       inventory.fill(null);
+      for (const g of grabbables.filter(g => g.food)) removeGrabbable(g);   // meat disappears
       for (const g of grabbables) {
         detach(g);
         g.stored = false;
-        if (g === axe) continue;
+        if (g === axe || g === gun) continue;
         if (g.obj.parent !== scene) scene.attach(g.obj);
         g.obj.position.copy(g.home.position);
         g.obj.quaternion.copy(g.home.quaternion);
         g.vel.set(0, 0, 0); g.resting = true;
       }
       storeItem(axe, 0);
+      storeItem(gun, 1);
       resetTrees();
+      resetSurvival();
+      resetAnimals();
       dolly.position.set(0, 0, 4);
       dolly.rotation.set(0, 0, 0);
       player.vy = 0; player.support = null;
@@ -1695,7 +2121,7 @@
             if (!menuOpen && bHeld && !inv.ringOpen) openRing();
             if (!bHeld && inv.ringOpen) closeRing(true);
           }
-          if (menuOpen) continue;
+          if (menuOpen || dead) continue;
           const ax = gp.axes[2], ay = gp.axes[3];
           if (src.handedness === 'left') {
             if (Math.abs(ax) > DEADZONE) move.addScaledVector(side, ax);
@@ -1712,7 +2138,7 @@
             } else if (Math.abs(ax) < 0.3) snapReady = true;
           }
         }
-      } else if (!menuOpen) {
+      } else if (!menuOpen && !dead) {
         if (keys.has('KeyW') || keys.has('ArrowUp')) move.add(fwd);
         if (keys.has('KeyS') || keys.has('ArrowDown')) move.sub(fwd);
         if (keys.has('KeyD') || keys.has('ArrowRight')) move.add(side);
@@ -1818,6 +2244,9 @@
       updateTrees(dt);
       camera.getWorldPosition(head);
       updatePeople(dt, head.x, head.z);
+      updateAnimals(dt, head.x, head.z);
+      updateSurvival(dt);
+      updateShots(dt);
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
     });
