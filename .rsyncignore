@@ -1,0 +1,11 @@
+.git/
+.github/
+.claude/
+.cert/
+.gitignore
+.rsyncignore
+.DS_Store
+serve.py
+CLAUDE.md
+README.md
+AGENTS.md
