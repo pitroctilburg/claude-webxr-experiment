@@ -46,6 +46,7 @@
     WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
     1 / 2 / 3: uit je inventory pakken · R: opbergen · met de bijl: klik = hakken<br />
+    Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
     <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom</small>
   </div>
   <div id="crosshair"></div>
@@ -62,6 +63,7 @@
     import * as THREE from 'three';
     import { VRButton } from 'three/addons/webxr/VRButton.js';
     import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+    import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
     // ---------- Renderer, scene, camera ----------
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -117,7 +119,10 @@
     const circleColliders = []; // {x, z, r}
     const PLAYER_RADIUS = 0.3;
     const STEP_UP = 0.1;        // you can walk onto things lower than this; higher things block unless you jump on them
-    const WORLD_RADIUS = 55;
+    // The world: forest around the cabin, a dirt road east to a small city
+    const CITY = { x0: 50, x1: 110, z0: -30, z1: 30, step: 20, street: 8 };
+    const ROAD_Z = 10;
+    const BOUNDS = { x0: -55, x1: CITY.x1 + 8, z0: -55, z1: 55 };
 
     function box(w, h, d, x, y, z, material, collide = true) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
@@ -128,8 +133,9 @@
     }
 
     // ---------- Ground & path ----------
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(80, 48), mat.grass);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(340, 260), mat.grass);
     ground.rotation.x = -Math.PI / 2;
+    ground.position.x = 40;
     scene.add(ground);
 
     // ---------- House ----------
@@ -143,6 +149,14 @@
     pathMesh.rotation.x = -Math.PI / 2;
     pathMesh.position.set(H.x, 0.005, front + 4);
     scene.add(pathMesh);
+    // ...and on to the dirt road that leads east to the city
+    const pathLink = new THREE.Mesh(new THREE.PlaneGeometry(1.4, ROAD_Z - (front + 8) + 1), mat.path);
+    pathLink.rotation.x = -Math.PI / 2;
+    pathLink.position.set(H.x, 0.005, (front + 8 + ROAD_Z) / 2);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(CITY.x0 + 1, 4), mat.path);
+    road.rotation.x = -Math.PI / 2;
+    road.position.set((CITY.x0 - 1) / 2, 0.006, ROAD_Z);
+    scene.add(pathLink, road);
 
     // Wooden floor (slightly above grass) + rug
     box(H.w, 0.04, H.d, H.x, 0.02, H.z, mat.floor, false);
@@ -304,7 +318,9 @@
       const x = Math.cos(a) * dist, z = Math.sin(a) * dist - 4;
       // keep a clearing around the house and along the path to the door
       if (Math.hypot(x - H.x, z - H.z) < 7.5) continue;
-      if (Math.abs(x - H.x) < 2.5 && z > H.z && z < 9) continue;
+      if (Math.abs(x - H.x) < 2.5 && z > H.z && z < ROAD_Z + 3) continue;
+      if (x > -3 && Math.abs(z - ROAD_Z) < 4.5) continue;          // the road
+      if (x > CITY.x0 - 8) continue;                               // the city
       if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
 
       const s = 0.8 + rand() * 0.8;
@@ -324,6 +340,244 @@
     }
     trunks.count = crowns.count = placed;
     scene.add(trunks, crowns);
+
+    // ---------- City ----------
+    // One merged mesh for all buildings (1 draw call on the Quest); windows come from a tiling texture.
+    let cseed = 7;
+    const crand = () => ((cseed = (cseed * 16807) % 2147483647) / 2147483647);
+    const lineXs = [], lineZs = [];
+    for (let x = CITY.x0; x <= CITY.x1; x += CITY.step) lineXs.push(x);
+    for (let z = CITY.z0; z <= CITY.z1; z += CITY.step) lineZs.push(z);
+    const half = CITY.street / 2;
+
+    const pave = new THREE.Mesh(new THREE.PlaneGeometry(CITY.x1 - CITY.x0 + CITY.street, CITY.z1 - CITY.z0 + CITY.street),
+                                new THREE.MeshLambertMaterial({ color: 0xa3a199 }));
+    pave.rotation.x = -Math.PI / 2;
+    pave.position.set((CITY.x0 + CITY.x1) / 2, 0.01, (CITY.z0 + CITY.z1) / 2);
+    scene.add(pave);
+    const asphalt = new THREE.MeshLambertMaterial({ color: 0x4b4b50 });
+    for (const x of lineXs) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(5, CITY.z1 - CITY.z0 + CITY.street), asphalt);
+      m.rotation.x = -Math.PI / 2; m.position.set(x, 0.02, (CITY.z0 + CITY.z1) / 2); scene.add(m);
+    }
+    for (const z of lineZs) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(CITY.x1 - CITY.x0 + CITY.street, 5), asphalt);
+      m.rotation.x = -Math.PI / 2; m.position.set((CITY.x0 + CITY.x1) / 2, 0.021, z); scene.add(m);
+    }
+
+    const winCanvas = document.createElement('canvas');
+    winCanvas.width = winCanvas.height = 64;
+    { const c = winCanvas.getContext('2d');
+      c.fillStyle = '#ffffff'; c.fillRect(0, 0, 64, 64);
+      c.fillStyle = '#4d5f73'; c.fillRect(18, 18, 28, 30);
+      c.fillStyle = '#d0d0d0'; c.fillRect(16, 46, 32, 4); }
+    const winTex = new THREE.CanvasTexture(winCanvas);
+    winTex.wrapS = winTex.wrapT = THREE.RepeatWrapping;
+    winTex.colorSpace = THREE.SRGBColorSpace;
+
+    const housePalette = [0xe8d8c4, 0xd9b38c, 0xc9d6df, 0xf0e2b6, 0xd8c3d6, 0xbfd3b8, 0xe5c1a8, 0xd2d2d2, 0xc7b29a];
+    const buildingGeos = [];
+    const roofColor = new THREE.Color(0x5e5e62);
+    function building(cx, cz, w, d, h) {
+      const g = new THREE.BoxGeometry(w, h, d);
+      const uv = g.attributes.uv, col = new Float32Array(uv.count * 3);
+      const wall = new THREE.Color(housePalette[Math.floor(crand() * housePalette.length)]);
+      for (let f = 0; f < 6; f++) for (let k = 0; k < 4; k++) {   // faces: +x, -x, +y, -y, +z, -z
+        const i = f * 4 + k;
+        let c = wall;
+        if (f === 2 || f === 3) { uv.setXY(i, 0.05, 0.05); c = roofColor; }  // flat roof: no windows
+        else uv.setXY(i, uv.getX(i) * (f < 2 ? d : w) / 3, uv.getY(i) * h / 3); // one window per 3 m
+        col.set([c.r, c.g, c.b], i * 3);
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.translate(cx, h / 2, cz);
+      buildingGeos.push(g);
+      boxColliders.push(new THREE.Box3(new THREE.Vector3(cx - w / 2, 0, cz - d / 2), new THREE.Vector3(cx + w / 2, h, cz + d / 2)));
+    }
+    const squareBlock = { i: 1, j: 1 };
+    for (let i = 0; i < lineXs.length - 1; i++) for (let j = 0; j < lineZs.length - 1; j++) {
+      if (i === squareBlock.i && j === squareBlock.j) continue;
+      const bx0 = lineXs[i] + half, bx1 = lineXs[i + 1] - half, bz0 = lineZs[j] + half, bz1 = lineZs[j + 1] - half;
+      const cx = (bx0 + bx1) / 2, cz = (bz0 + bz1) / 2, bw = bx1 - bx0;
+      if (crand() < 0.35) building(cx, cz, bw - 1, bw - 1, 3 * (3 + Math.floor(crand() * 5)));   // one tall block
+      else for (const dx of [-1, 1]) for (const dz of [-1, 1])
+        building(cx + dx * bw / 4, cz + dz * bw / 4, bw / 2 - 0.4, bw / 2 - 0.4, 3 * (2 + Math.floor(crand() * 3)));
+    }
+    const cityMesh = new THREE.Mesh(mergeGeometries(buildingGeos), new THREE.MeshLambertMaterial({ map: winTex, vertexColors: true }));
+    scene.add(cityMesh);
+
+    // The square: fountain, benches, a few round trees
+    const sq = { x: (lineXs[1] + lineXs[2]) / 2, z: (lineZs[1] + lineZs[2]) / 2 };
+    {
+      const stone = new THREE.MeshLambertMaterial({ color: 0x9a948a });
+      const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.6, 0.5, 20), stone);
+      basin.position.set(sq.x, 0.25, sq.z);
+      const water = new THREE.Mesh(new THREE.CircleGeometry(2.3, 20), new THREE.MeshLambertMaterial({ color: 0x5b8fb5 }));
+      water.rotation.x = -Math.PI / 2; water.position.set(sq.x, 0.42, sq.z);
+      const column = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 1.6, 10), stone);
+      column.position.set(sq.x, 0.8, sq.z);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.4, 0.2, 14), stone);
+      bowl.position.set(sq.x, 1.6, sq.z);
+      scene.add(basin, water, column, bowl);
+      circleColliders.push({ x: sq.x, z: sq.z, r: 2.6 });
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 2, bx = sq.x + Math.cos(a) * 4.3, bz = sq.z + Math.sin(a) * 4.3;
+        const bench = box(Math.abs(Math.cos(a)) > 0.5 ? 0.5 : 1.8, 0.45, Math.abs(Math.cos(a)) > 0.5 ? 1.8 : 0.5, bx, 0.225, bz, mat.wood);
+        surface(bench);
+      }
+      for (const [dx, dz] of [[-4.5, -4.5], [4.5, -4.5], [-4.5, 4.5], [4.5, 4.5]]) {
+        box(0.25, 2, 0.25, sq.x + dx, 1, sq.z + dz, mat.trunk);
+        const crown = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 8), mat.leaves);
+        crown.position.set(sq.x + dx, 2.6, sq.z + dz);
+        scene.add(crown);
+      }
+    }
+
+    // Street lamps (instanced), one at a corner of every crossing
+    {
+      const poleGeo = new THREE.CylinderGeometry(0.06, 0.08, 4, 6); poleGeo.translate(0, 2, 0);
+      const headGeo = new THREE.BoxGeometry(0.35, 0.18, 0.35); headGeo.translate(0, 4.05, 0);
+      const n = lineXs.length * lineZs.length;
+      const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0x2f3236 }), n);
+      const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshBasicMaterial({ color: 0xfff0c0 }), n);
+      let k = 0;
+      for (const x of lineXs) for (const z of lineZs) {
+        tmp.position.set(x + half - 0.6, 0, z + half - 0.6); tmp.rotation.set(0, 0, 0); tmp.scale.setScalar(1);
+        tmp.updateMatrix();
+        poles.setMatrixAt(k, tmp.matrix); heads.setMatrixAt(k, tmp.matrix); k++;
+        circleColliders.push({ x: tmp.position.x, z: tmp.position.z, r: 0.1 });
+      }
+      scene.add(poles, heads);
+    }
+
+    // ---------- People ----------
+    // Instanced body parts (6 draw calls for everyone); each person walks a graph of streets and the road.
+    const PNODES = [];
+    const pnode = (x, z) => (PNODES.push({ x, z, n: [] }), PNODES.length - 1);
+    const plink = (a, b) => { PNODES[a].n.push(b); PNODES[b].n.push(a); };
+    const grid = lineXs.map(x => lineZs.map(z => pnode(x, z)));
+    for (let i = 0; i < lineXs.length; i++) for (let j = 0; j < lineZs.length; j++) {
+      if (i + 1 < lineXs.length) plink(grid[i][j], grid[i + 1][j]);
+      if (j + 1 < lineZs.length) plink(grid[i][j], grid[i][j + 1]);
+    }
+    const roadA = pnode(3, ROAD_Z), roadB = pnode(26, ROAD_Z);
+    plink(roadA, roadB);
+    plink(roadB, grid[0][lineZs.indexOf(ROAD_Z)]);
+    const cityNodes = grid.flat();
+
+    const PEOPLE = 32;
+    const skinTones = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524, 0xffdbac, 0xa66a3f];
+    const shirtColors = [0xc0392b, 0x2e86c1, 0x27ae60, 0xf1c40f, 0x8e44ad, 0xe67e22, 0xecf0f1, 0x34495e, 0xd35400, 0x16a085];
+    const pantsColors = [0x2c3e50, 0x34495e, 0x5d4037, 0x1b1b1b, 0x3e5f8a, 0x7f8c8d];
+    const bodyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const torsoGeo = new THREE.BoxGeometry(0.42, 0.6, 0.24); torsoGeo.translate(0, 1.2, 0);
+    const headGeoP = new THREE.SphereGeometry(0.12, 10, 8); headGeoP.translate(0, 1.66, 0);
+    const legGeo = new THREE.BoxGeometry(0.15, 0.88, 0.17); legGeo.translate(0, -0.44, 0);
+    const armGeo = new THREE.BoxGeometry(0.1, 0.6, 0.12); armGeo.translate(0, -0.3, 0);
+    // hair (a cap, a bit to the back) and two eyes, so you can see which way someone faces
+    const hairGeo = new THREE.SphereGeometry(0.128, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    hairGeo.translate(0, 1.67, -0.012);
+    const eyeL = new THREE.BoxGeometry(0.03, 0.03, 0.02); eyeL.translate(-0.045, 1.68, 0.112);
+    const eyeR = new THREE.BoxGeometry(0.03, 0.03, 0.02); eyeR.translate(0.045, 1.68, 0.112);
+    const eyesGeo = mergeGeometries([eyeL, eyeR]);
+    const hairColors = [0x2b1a10, 0x5a3a1e, 0x1a1a1a, 0xb08850, 0x8a4b2a, 0x9a9a9a];
+    const hairIM = new THREE.InstancedMesh(hairGeo, bodyMat, PEOPLE);
+    const eyesIM = new THREE.InstancedMesh(eyesGeo, new THREE.MeshBasicMaterial({ color: 0x1a1a1a }), PEOPLE);
+    const torsoIM = new THREE.InstancedMesh(torsoGeo, bodyMat, PEOPLE);
+    const headIM = new THREE.InstancedMesh(headGeoP, bodyMat, PEOPLE);
+    const legIM = new THREE.InstancedMesh(legGeo, bodyMat, PEOPLE * 2);
+    const armIM = new THREE.InstancedMesh(armGeo, bodyMat, PEOPLE * 2);
+    const PEOPLE_MESHES = [torsoIM, headIM, hairIM, eyesIM, legIM, armIM];
+    for (const im of PEOPLE_MESHES) { im.frustumCulled = false; scene.add(im); }
+
+    const people = [];
+    const pick = arr => arr[Math.floor(crand() * arr.length)];
+    for (let k = 0; k < PEOPLE; k++) {
+      const onRoad = k < 4;                     // a few walkers on the road through the forest
+      const from = onRoad ? (k % 2 ? roadA : roadB) : pick(cityNodes);
+      const to = pick(PNODES[from].n);
+      const f = PNODES[from], t = PNODES[to], u = crand();
+      const person = {
+        x: f.x + (t.x - f.x) * u, z: f.z + (t.z - f.z) * u, r: 0.25,
+        from, to, off: (crand() * 2 - 1) * (onRoad ? 1.2 : 2.2), speed: 1.0 + crand() * 0.5, s: 0.9 + crand() * 0.2,
+        heading: 0, phase: crand() * 10, swing: 0, state: 'walk', timer: 0, wave: 0, greeted: false,
+      };
+      const sc = new THREE.Color(pick(shirtColors)), pc = new THREE.Color(pick(pantsColors)), kc = new THREE.Color(pick(skinTones));
+      torsoIM.setColorAt(k, sc); headIM.setColorAt(k, kc); hairIM.setColorAt(k, new THREE.Color(pick(hairColors)));
+      armIM.setColorAt(2 * k, sc); armIM.setColorAt(2 * k + 1, sc);
+      legIM.setColorAt(2 * k, pc); legIM.setColorAt(2 * k + 1, pc);
+      people.push(person);
+      circleColliders.push(person);             // you bump into people (their position updates every frame)
+    }
+
+    const pM = new THREE.Matrix4(), pP = new THREE.Matrix4(), pQ = new THREE.Quaternion(), pE = new THREE.Euler();
+    const pT = new THREE.Vector3(), pS = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
+    function setPart(im, idx, x, y, z, rx, rz = 0) {
+      pP.compose(pT.set(x, y, z), pQ.setFromEuler(pE.set(rx, 0, rz)), ONE).premultiply(pM);
+      im.setMatrixAt(idx, pP);
+    }
+    function personTarget(p) {                  // the far end of the current street, on this person's own "lane"
+      const a = PNODES[p.from], b = PNODES[p.to];
+      const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return [b.x - (b.z - a.z) / len * p.off, b.z + (b.x - a.x) / len * p.off];
+    }
+    function turnTowards(p, want, dt, rate) {
+      const diff = Math.atan2(Math.sin(want - p.heading), Math.cos(want - p.heading));
+      p.heading += THREE.MathUtils.clamp(diff, -rate * dt, rate * dt);
+      return diff;
+    }
+    function updatePeople(dt, px, pz) {
+      const t = performance.now() / 1000;
+      for (let a = 0; a < people.length; a++) for (let b = a + 1; b < people.length; b++) {
+        const A = people[a], B = people[b], dx = B.x - A.x, dz = B.z - A.z, d = Math.hypot(dx, dz);
+        if (d > 0.001 && d < 0.6) {             // step aside instead of walking through each other
+          const push = (0.6 - d) / 2 / d;
+          A.x -= dx * push; A.z -= dz * push; B.x += dx * push; B.z += dz * push;
+        }
+      }
+      people.forEach((p, k) => {
+        const dpx = px - p.x, dpz = pz - p.z, dp = Math.hypot(dpx, dpz);
+        let moved = false;
+        if (dp < 2.2) {                         // you're close: stop, look at you, wave once
+          turnTowards(p, Math.atan2(dpx, dpz), dt, 4);
+          if (!p.greeted) { p.greeted = true; p.wave = 2.2; }
+        } else {
+          if (dp > 5) p.greeted = false;
+          if (p.state === 'idle') {
+            p.timer -= dt;
+            if (p.timer <= 0) p.state = 'walk';
+          } else {
+            const [tx, tz] = personTarget(p);
+            const dx = tx - p.x, dz = tz - p.z, dist = Math.hypot(dx, dz);
+            if (dist < 0.3) {
+              const options = PNODES[p.to].n.filter(n => n !== p.from);
+              const next = options.length ? options[Math.floor(Math.random() * options.length)] : p.from;
+              p.from = p.to; p.to = next;
+              if (Math.random() < 0.2) { p.state = 'idle'; p.timer = 1 + Math.random() * 3; }
+            } else {
+              const diff = turnTowards(p, Math.atan2(dx, dz), dt, 3);
+              const step = Math.min(dist, p.speed * dt) * Math.max(0, Math.cos(diff));
+              p.x += Math.sin(p.heading) * step; p.z += Math.cos(p.heading) * step;
+              moved = step > 0;
+            }
+          }
+        }
+        p.wave = Math.max(0, p.wave - dt);
+        if (moved) p.phase += p.speed * dt * 5.5;
+        p.swing += ((moved ? Math.sin(p.phase) * 0.55 : 0) - p.swing) * Math.min(1, dt * 10);
+        pM.compose(pT.set(p.x, 0, p.z), pQ.setFromEuler(pE.set(0, p.heading, 0)), pS.setScalar(p.s));
+        torsoIM.setMatrixAt(k, pM);
+        headIM.setMatrixAt(k, pM);
+        hairIM.setMatrixAt(k, pM);
+        eyesIM.setMatrixAt(k, pM);
+        setPart(legIM, 2 * k, -0.1, 0.9, 0, p.swing);
+        setPart(legIM, 2 * k + 1, 0.1, 0.9, 0, -p.swing);
+        setPart(armIM, 2 * k, -0.28, 1.48, 0, -p.swing * 0.8);
+        if (p.wave > 0) setPart(armIM, 2 * k + 1, 0.28, 1.48, 0, -2.6, Math.sin(t * 9) * 0.35 - 0.2);   // waving
+        else setPart(armIM, 2 * k + 1, 0.28, 1.48, 0, p.swing * 0.8);
+      });
+      for (const im of PEOPLE_MESHES) im.instanceMatrix.needsUpdate = true;
+    }
 
     // ---------- Collision resolution (xz plane, circle vs boxes/circles) ----------
     function resolve(p, feet = 0) {
@@ -356,8 +610,8 @@
           }
         }
       }
-      const r = Math.hypot(p.x, p.z);
-      if (r > WORLD_RADIUS) { p.x *= WORLD_RADIUS / r; p.z *= WORLD_RADIUS / r; }
+      p.x = THREE.MathUtils.clamp(p.x, BOUNDS.x0, BOUNDS.x1);
+      p.z = THREE.MathUtils.clamp(p.z, BOUNDS.z0, BOUNDS.z1);
       return p;
     }
 
@@ -680,7 +934,7 @@
 
     // Birds: a few positional sources up in the trees, each singing its own little pattern
     const birds = [];
-    const birdTrees = circleColliders
+    const birdTrees = trees
       .filter(c => { const d = Math.hypot(c.x - H.x, c.z - H.z); return d > 8 && d < 16; })
       .sort((a, b) => Math.atan2(a.z - H.z, a.x - H.x) - Math.atan2(b.z - H.z, b.x - H.x));
     const BIRD_COUNT = 5;
@@ -1562,6 +1816,8 @@
       updateRing(dt);
       updateAxe(dt);
       updateTrees(dt);
+      camera.getWorldPosition(head);
+      updatePeople(dt, head.x, head.z);
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
     });
