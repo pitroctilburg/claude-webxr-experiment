@@ -63,7 +63,7 @@
     Gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
     Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
     Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · X: springen · A: menu · B vasthouden: inventory · rechter stick indrukken: opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A: springen · Y: menu · X vasthouden: inventory (kies met je rechterhand of rechter stick) · B: wat je vasthoudt opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
@@ -798,6 +798,7 @@
     }
     const actionLabel = document.getElementById('action');
     const raycaster = new THREE.Raycaster();
+    raycaster.camera = camera;
     raycaster.far = PLACE_REACH;
     const CENTER = new THREE.Vector2(0, 0);
     const ghostMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
@@ -1674,6 +1675,8 @@
 
     const shotRay = new THREE.Raycaster();
     shotRay.far = 80;
+    shotRay.camera = camera;                   // needed for sprites (the counts in the inventory ring)
+    const shownDeep = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
     const tracerGeo = new THREE.BufferGeometry().setFromPoints([V(0, 0, 0), V(0, 0, 0)]);
     const tracer = new THREE.Line(tracerGeo, new THREE.LineBasicMaterial({ color: 0xfff2b0 }));
     tracer.frustumCulled = false; tracer.visible = false;
@@ -1695,7 +1698,7 @@
       if (grip) buzz(grip, 1.0, 80);
       shotRay.set(origin, dir);
       const hit = shotRay.intersectObjects(scene.children, true).find(h =>
-        h.object.visible && h.object !== tracer && h.object !== flash && !isInside(h.object, dolly) &&
+        shownDeep(h.object) && h.object !== tracer && h.object !== flash && !isInside(h.object, dolly) &&
         !isInside(h.object, gun.obj) && !isInside(h.object, ring));
       const end = hit ? hit.point : origin.clone().addScaledVector(dir, 60);
       const pos = tracerGeo.attributes.position;
@@ -2425,17 +2428,18 @@
         for (const src of session.inputSources) {
           const gp = src.gamepad;
           if (!gp || gp.axes.length < 4) continue;
-          // X = jump, A = menu, hold B = inventory ring, right stick click = put away
+          // A = jump, B = put away, hold X = inventory ring, Y = menu
           const isRight = src.handedness === 'right';
-          const xaNow = pressedNow(src, gp, 4), stickClick = pressedNow(src, gp, 3);
-          if (!isRight && xaNow) jumpBuffer = JUMP_BUFFER;
+          const lowerNow = pressedNow(src, gp, 4), upperNow = pressedNow(src, gp, 5);   // A/X and B/Y
           if (isRight) {
-            if (xaNow) { closeRing(false); toggleMenu(); }
-            const bHeld = !!gp.buttons[5]?.pressed;
+            if (lowerNow) jumpBuffer = JUMP_BUFFER;
+            if (upperNow && !menuOpen) storeFromHands();
             inv.stick = [gp.axes[2], gp.axes[3]];
-            if (!menuOpen && stickClick) storeFromHands();
-            if (!menuOpen && bHeld && !inv.ringOpen) openRing();
-            if (!bHeld && inv.ringOpen) closeRing(true);
+          } else {
+            if (upperNow) { closeRing(false); toggleMenu(); }
+            const xHeld = !!gp.buttons[4]?.pressed;
+            if (!menuOpen && xHeld && !inv.ringOpen) openRing();
+            if (!xHeld && inv.ringOpen) closeRing(true);
           }
           if (menuOpen || dead) continue;
           const ax = gp.axes[2], ay = gp.axes[3];
