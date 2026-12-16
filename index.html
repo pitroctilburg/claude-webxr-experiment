@@ -56,15 +56,15 @@
 <body>
   <div id="hint">
     <b>Huisje in het bos</b><br />
-    Klik om rond te kijken<br />
-    WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
-    Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
-    1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · eten: klik · marktbord: klik op een regel<br />
-    Pluk bramen en bosbessen in het bos (klik op de struik, pas op voor de doorns); gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
-    In het bos wonen ook konijnen en vossen (ze zijn schuw; vossen jagen op konijnen). In het westen ligt een heuvelachtig gebied<br />
-    Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
-    Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A: springen · Y: menu · X vasthouden: inventory (kies met je rechterhand of rechter stick) · B: wat je vasthoudt opbergen · grip bij een bes: plukken · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
+    Klik om te beginnen · WASD: lopen · Shift: rennen · Spatie: springen · M: menu<br />
+    Klik: oppakken / gebruiken · Rechtsklik: gooien · 1–5: inventory · R: opbergen<br />
+    <small>
+    Je hebt 3 levens en moet eten. Pas op voor beren en herten.<br />
+    Hak bomen voor hout, pluk bessen, vis in de rivier ten westen (hengel op de brug).<br />
+    Op de markt aan de weg naar de stad koop je eten en verkoop je hout, vlees en vis.<br />
+    Quest: linker stick lopen · rechter stick draaien · grip: pakken / plukken · trigger: gebruiken<br />
+    A: springen · B: opbergen · X vasthouden: inventory · Y: menu · eten: naar je mond brengen
+    </small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
@@ -142,7 +142,7 @@
     // The world: forest around the cabin, a dirt road east to a small city
     const CITY = { x0: 50, x1: 110, z0: -30, z1: 30, step: 20, street: 8 };
     const ROAD_Z = 10;
-    const MARKET = { x0: 26, x1: 47, z0: 1, z1: 19 };   // market at the edge of the city, along the road
+    const MARKET = { x0: 23, x1: 47, z0: 1, z1: 19 };   // market at the edge of the city, along the road
     const inMarket = (x, z, m = 0) => x > MARKET.x0 - m && x < MARKET.x1 + m && z > MARKET.z0 - m && z < MARKET.z1 + m;
     const BOUNDS = { x0: -55, x1: CITY.x1 + 8, z0: -55, z1: 55 };
 
@@ -170,8 +170,23 @@
     // ---------- Terrain: flat where you live and walk, rolling forest, real hills in the west ----------
     const smooth = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
     const boxDist = (x, z, x0, x1, z0, z1) => Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
+    // A river runs north–south through the forest, west of the cabin; a bridge crosses it at BRIDGE_Z
+    const RIVER = { w: 2.6 };                     // half width
+    const WATER_Y = -0.15;
+    const riverX = z => -15 + 3 * Math.sin(z * 0.07 + 0.6) + 1.5 * Math.sin(z * 0.17);
+    const riverDist = (x, z) => Math.abs(x - riverX(z));
+    const BRIDGE_Z = -2, BRIDGE_HALF = 4.6;
+    const nearBridgePath = (x, z) => Math.abs(z - BRIDGE_Z) < 2.5 && x < -2 && x > riverX(BRIDGE_Z) - BRIDGE_HALF - 7;
     function groundAt(x, z) {
+      const rd = riverDist(x, z), land = landAt(x, z);
+      if (rd > RIVER.w + 7) return land;
+      const bank = smooth(RIVER.w, RIVER.w + 7, rd);                       // the land flattens towards the water
+      const depth = rd < RIVER.w ? 0.75 * (1 - (rd / RIVER.w) ** 2) : 0;
+      return land * bank - depth;
+    }
+    function landAt(x, z) {
       const d = Math.min(
+        boxDist(x, z, riverX(BRIDGE_Z) - BRIDGE_HALF - 7, -3, BRIDGE_Z - 1.5, BRIDGE_Z + 1.5),   // path to the bridge
         Math.hypot(x - H.x, z - H.z) - 9,                                   // clearing around the cabin
         boxDist(x, z, H.x - 2.5, H.x + 2.5, H.z, ROAD_Z + 2),                // path to the road
         boxDist(x, z, -3, CITY.x1 + 20, ROAD_Z - 4, ROAD_Z + 4),             // the road
@@ -185,7 +200,7 @@
       return flat * (rolling + hills);
     }
     {
-      const geo = new THREE.PlaneGeometry(340, 260, 170, 130);
+      const geo = new THREE.PlaneGeometry(340, 260, 272, 208);
       geo.rotateX(-Math.PI / 2); geo.translate(40, 0, 0);
       const pos = geo.attributes.position;
       for (let i = 0; i < pos.count; i++) pos.setY(i, groundAt(pos.getX(i), pos.getZ(i)));
@@ -372,6 +387,7 @@
       if (x > -3 && Math.abs(z - ROAD_Z) < 4.5) continue;          // the road
       if (x > CITY.x0 - 8) continue;                               // the city
       if (inMarket(x, z, 2)) continue;                             // the market
+      if (riverDist(x, z) < RIVER.w + 1.5 || nearBridgePath(x, z)) continue;   // the river and the way to the bridge
       if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
 
       const s = 0.8 + rand() * 0.8;
@@ -400,6 +416,7 @@
       if (Math.abs(x - H.x) < 2 && z > H.z && z < ROAD_Z + 3) return false;
       if (x > -3 && Math.abs(z - ROAD_Z) < 3.5) return false;
       if (x > CITY.x0 - 8 || inMarket(x, z, 1.5)) return false;
+      if (riverDist(x, z) < RIVER.w + 1 || nearBridgePath(x, z)) return false;
       if (x < BOUNDS.x0 + 1 || z < BOUNDS.z0 + 1 || z > BOUNDS.z1 - 1) return false;
       return !trees.some(t => Math.hypot(t.x - x, t.z - z) < clearTrees);
     }
@@ -423,6 +440,7 @@
                      g.rotateX(-0.65 - (i % 2) * 0.2); g.rotateY(i / 7 * Math.PI * 2); g.translate(0, 0.05, 0); return g; })) },
     };
     const bushes = [];                           // berry bushes only (they can be picked)
+    const hideSpots = [];                        // bushes where birds and hedgehogs live
     const berryMeshes = {};
     {
       const col = new THREE.Color();
@@ -443,6 +461,7 @@
         }
         mesh.count = list.length;
         mesh.userData.bushes = list;
+        if (kind === 'shrub' || kind === 'bramble') hideSpots.push(...list);
         scene.add(mesh);
         if (!k.berries) continue;
         // berries on the outside of each bush; picked ones are hidden until they grow back
@@ -503,6 +522,50 @@
     function resetBushes() { for (const b of bushes) for (const berry of b.berries) if (!berry.ripe) setBerry(b, berry, true); }
     // brambles have thorns: walking through one slows you down
     function inBramble(x, z) { return brambles.find(b => Math.hypot(b.x - x, b.z - z) < 0.7 * b.s) || null; }
+
+    // ---------- The river: water surface, bridge, path ----------
+    const rippleCanvas = document.createElement('canvas');
+    rippleCanvas.width = rippleCanvas.height = 64;
+    { const c = rippleCanvas.getContext('2d');
+      c.fillStyle = '#c8d2d8'; c.fillRect(0, 0, 64, 64);
+      c.strokeStyle = 'rgba(255,255,255,0.85)'; c.lineWidth = 1.5;
+      for (let i = 0; i < 9; i++) { const x = (i * 23) % 64, y = (i * 37) % 64; c.beginPath(); c.moveTo(x, y); c.lineTo(x + 3, y + 10); c.stroke(); } }
+    const rippleTex = new THREE.CanvasTexture(rippleCanvas);
+    rippleTex.wrapS = rippleTex.wrapT = THREE.RepeatWrapping; rippleTex.colorSpace = THREE.SRGBColorSpace;
+    const riverWater = (() => {
+      const pos = [], uv = [], idx = [];
+      let n = 0;
+      for (let z = -130; z <= 130; z += 1.5, n++) {
+        const x = riverX(z), hw = RIVER.w + 0.4;
+        pos.push(x - hw, WATER_Y, z, x + hw, WATER_Y, z);
+        uv.push(0, z / 5, 2, z / 5);
+        if (n > 0) { const a = (n - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(idx); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, new THREE.MeshPhongMaterial({ color: 0x4a86ad, map: rippleTex, specular: 0x88aacc, shininess: 60,
+                                                                transparent: true, opacity: 0.8, depthWrite: false }));
+      m.renderOrder = 1;
+      scene.add(m);
+      return m;
+    })();
+    {
+      const bx = riverX(BRIDGE_Z);
+      surface(box(BRIDGE_HALF * 2, 0.1, 1.8, bx, 0.05, BRIDGE_Z, mat.wood, false));   // deck, top at 0.1
+      for (const sz of [-0.88, 0.88]) {
+        box(BRIDGE_HALF * 2, 0.07, 0.07, bx, 0.9, BRIDGE_Z + sz, mat.wood);          // rails (you can't fall off)
+        for (let k = -2; k <= 2; k++) box(0.08, 0.9, 0.08, bx + k * BRIDGE_HALF / 2.05, 0.45, BRIDGE_Z + sz, mat.wood, false);
+      }
+      for (let k = -4; k <= 4; k++) box(0.04, 0.012, 1.8, bx + k * BRIDGE_HALF / 4.4, 0.104, BRIDGE_Z, mat.trunk, false);   // plank seams
+      const east = bx + BRIDGE_HALF, west = bx - BRIDGE_HALF;
+      for (const [x0, x1] of [[east, -3], [west - 6, west]]) {
+        const p = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, 1.3), mat.path);
+        p.rotation.x = -Math.PI / 2; p.position.set((x0 + x1) / 2, 0.006, BRIDGE_Z);
+        scene.add(p);
+      }
+    }
 
 
     // ---------- City ----------
@@ -988,7 +1051,7 @@
 
     function holdPose(g) {
       g.obj.position.set(0.22, -0.28 - g.height / 2, -desktop.holdDist);
-      g.obj.rotation.set(0, 0, 0);
+      g.obj.rotation.set(g === rod ? 0.55 : 0, 0, 0);
     }
     function desktopPickUp(g) {
       if (g.held) g.held.userData.held = null;
@@ -1054,6 +1117,10 @@
       } else if (held === gun) {
         desktop.ghost.visible = false;
         text = 'Klik: schieten · R: opbergen · Rechtsklik: gooien';
+      } else if (held === rod) {
+        desktop.ghost.visible = false;
+        text = (fishing.state === 'none' ? 'Klik: hengel uitwerpen (mik op het water)'
+              : fishing.state === 'bite' ? 'Klik: NU ophalen!' : 'Klik: lijn binnenhalen') + ' · R: opbergen';
       } else if (held.food) {
         desktop.ghost.visible = false;
         text = 'Klik: eten · R: opbergen · Rechtsklik: gooien';
@@ -1064,7 +1131,7 @@
         text = (desktop.chopTarget ? 'Klik: hakken' : 'Klik: zwaaien') + ' · R: opbergen · Rechtsklik: gooien';
       } else {
         // can be put down on any upward-facing surface within reach
-        if (hit && hit.face) {
+        if (hit && hit.face && hit.object !== riverWater) {
           _n.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
           if (_n.y > 0.7) desktop.placeAt = hit.point.clone();
         }
@@ -1086,6 +1153,7 @@
         if (shopHover.desktop) { useOffer(shopHover.desktop); return; }
         if (held === axe) desktopChop();
         else if (held === gun) { raycaster.setFromCamera(CENTER, camera); shoot(raycaster.ray.origin, raycaster.ray.direction, null); }
+        else if (held === rod) fishAction(camera);
         else if (held && held.food) eat(held);
         else if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
         else if (desktop.hover) desktopPickUp(desktop.hover);
@@ -1952,7 +2020,8 @@
     const arand = () => ((aseed = (aseed * 16807) % 2147483647) / 2147483647);
     const houseNoGo = new THREE.Box3(new THREE.Vector3(left - 1.2, 0, back - 1.2), new THREE.Vector3(right + 1.2, 3, front + 1.2));
     const inForest = (x, z) => x < CITY.x0 - 10 && x > BOUNDS.x0 + 3 && z > BOUNDS.z0 + 3 && z < BOUNDS.z1 - 3 &&
-                               Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9 && !inMarket(x, z, 4);
+                               Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9 && !inMarket(x, z, 4) &&
+                               riverDist(x, z) > RIVER.w + 0.6 && !nearBridgePath(x, z);
     function randomForestSpot(awayFrom, minDist) {
       for (let i = 0; i < 200; i++) {
         const a = arand() * Math.PI * 2, r = 12 + arand() * 38, x = Math.cos(a) * r, z = Math.sin(a) * r - 4;
@@ -2310,6 +2379,11 @@
         g.add(at(new THREE.Mesh(new THREE.SphereGeometry(r, 7, 5), m), x * r, y * r, z * r));
       return g;
     }
+    function fishItem(color) {
+      const g = new THREE.Group(), m = new THREE.Mesh(fishGeo, lam(color));
+      m.rotation.z = Math.PI / 2; m.position.y = 0.045; g.add(m);
+      return g;
+    }
     const ITEMS = {
       wood:    { name: 'Hout', height: 0.14, build() {
                    const g = new THREE.Group(), cut = lam(0xd9b27a);
@@ -2335,6 +2409,8 @@
                    g.add(m); return g; } },
       blackberry: { name: 'Bramen', food: 8, height: 0.05, build: () => berryBunch(0x2a0d2e, 0.018) },
       blueberry:  { name: 'Bosbessen', food: 6, height: 0.04, build: () => berryBunch(0x34418f, 0.014) },
+      fish:       { name: 'Vis', food: 25, height: 0.09, build: () => fishItem(0x8f9c8a) },
+      cookedfish: { name: 'Gebakken vis', food: 55, height: 0.09, build: () => fishItem(0xb07a3e) },
       sausage: { name: 'Worst', food: 35, height: 0.05, build() {
                    const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.14, 4, 8), lam(0x8b3a2a)), 0, 0.025, 0);
                    m.rotation.z = Math.PI / 2; g.add(m); return g; } },
@@ -2351,6 +2427,7 @@
     let toastTimer = 0;
     const toastEl = document.getElementById('toast');
     function toast(msg) {
+      if (renderer.xr.isPresenting) { showVrToast(msg); return; }
       toastEl.textContent = msg; toastEl.classList.add('show');
       clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600);
     }
@@ -2458,19 +2535,20 @@
         coins += n * price;
         return `Verkocht: ${n} ${nm(type)} (+${n * price})`;
       } });
-    const cook = {
-      label: () => `Bak je vlees — 1 munt (je hebt ${countOf('meat')})`,
+    const cookOf = (raw, cooked) => ({
+      label: () => `Bak je ${nm(raw)} — 1 munt (je hebt ${countOf(raw)})`,
       run(s) {
-        if (!countOf('meat')) return 'Je hebt geen rauw vlees';
+        if (!countOf(raw)) return `Je hebt geen ${nm(raw)}`;
         if (coins < 1) return 'Te weinig munten';
-        coins -= 1; takeItems('meat', 1);
-        if (!addToInventory('cooked', 1)) makeItem('cooked', s.cx, s.cz, 1.2);
+        coins -= 1; takeItems(raw, 1);
+        if (!addToInventory(cooked, 1)) makeItem(cooked, s.cx, s.cz, 1.2);
         return 'Lekker gebakken!';
-      } };
+      } });
     // three food stalls on one side of the road, two other shops on the other
     makeShop('Bakker', 0xc77d2e, 30, 5.2, [buy('bread', 3), buy('pie', 8)]);
     makeShop('Fruit & kaas', 0x4f9a3c, 36.5, 5.2, [buy('apple', 1), buy('cheese', 4), sell('blackberry', 1, true)]);
-    makeShop('Grill', 0xb8382c, 43, 5.2, [buy('sausage', 4), cook]);
+    makeShop('Grill', 0xb8382c, 43, 5.2, [buy('sausage', 4), cookOf('meat', 'cooked'), cookOf('fish', 'cookedfish')]);
+    makeShop('Visboer', 0x2e6f9e, 26, 14.8, [sell('fish', 3), sell('fish', 3, true), buy('fish', 4)]);
     makeShop('Houthandel', 0x7a5530, 32, 14.8, [sell('wood', 2), sell('wood', 2, true)]);
     makeShop('Slager', 0x9c2a3a, 40, 14.8, [sell('meat', 3), sell('meat', 3, true), buy('meat', 5)]);
 
@@ -2480,7 +2558,7 @@
       shop.msg = msg; shop.msgUntil = performance.now() + 2200;
       const ok = !/^(Te weinig|Je hebt geen)/.test(msg);
       ok ? blip(900, 1300, 0.12, 0.3, 'triangle') : blip(220, 160, 0.18, 0.3, 'square');
-      if (!renderer.xr.isPresenting) toast(msg);
+      if (!renderer.xr.isPresenting) toast(msg);       // in VR the sign shows it
       drawStatus();
     }
     const shopRay = new THREE.Raycaster();
@@ -2526,6 +2604,371 @@
       for (const s of shops) {
         const key = s.hover + '|' + coins + '|' + s.offers.map(o => o.label()).join() + '|' + (now < s.msgUntil ? s.msg : '');
         if (key !== s.key) { s.key = key; drawShop(s); }
+      }
+    }
+
+    // ---------- River life: fish and fishing ----------
+    const fishGeo = mergeGeometries([
+      (() => { const g = new THREE.SphereGeometry(0.06, 8, 6); g.scale(0.7, 0.9, 2.6); return g; })(),
+      (() => { const g = new THREE.ConeGeometry(0.06, 0.1, 4); g.rotateX(Math.PI / 2); g.scale(0.3, 1, 1); g.translate(0, 0, -0.2); return g; })(),
+    ]);
+    const FISH_N = 18;
+    const fishMesh = new THREE.InstancedMesh(fishGeo, new THREE.MeshLambertMaterial({ color: 0x7f8f7c }), FISH_N);
+    fishMesh.frustumCulled = false;
+    scene.add(fishMesh);
+    function newFish(f) {
+      return Object.assign(f, { z: -50 + Math.random() * 100, u: (Math.random() - 0.5) * RIVER.w, dir: Math.random() < 0.5 ? -1 : 1,
+                                speed: 0.3 + Math.random() * 0.5, scare: 0, hidden: 0, phase: Math.random() * 6 });
+    }
+    const fishes = Array.from({ length: FISH_N }, () => newFish({}));
+    const fishPos = f => [riverX(f.z) + f.u, f.z];
+    function updateFish(dt, hx, hz, feet) {
+      const t = performance.now() / 1000;
+      fishes.forEach((f, i) => {
+        if (f.hidden > 0) {
+          f.hidden -= dt;
+          if (f.hidden <= 0) newFish(f);
+          tmp.scale.setScalar(0); tmp.updateMatrix(); fishMesh.setMatrixAt(i, tmp.matrix);
+          return;
+        }
+        const [fx] = fishPos(f);
+        if (feet < -0.05 && Math.hypot(hx - fx, hz - f.z) < 3) { f.scare = 1.2; f.dir = Math.sign(f.z - hz) || 1; }   // you wade close
+        f.scare = Math.max(0, f.scare - dt);
+        f.z += f.dir * (f.scare > 0 ? 2.5 : f.speed) * dt;
+        if (f.z > 50) f.dir = -1; else if (f.z < -50) f.dir = 1; else if (Math.random() < dt * 0.04) f.dir *= -1;
+        f.u = THREE.MathUtils.clamp(f.u + Math.sin(t * 0.4 + f.phase) * 0.3 * dt, -0.55 * RIVER.w, 0.55 * RIVER.w);
+        const x = riverX(f.z) + f.u, slope = (riverX(f.z + 0.5) - riverX(f.z - 0.5)) * f.dir;
+        tmp.position.set(x, Math.max(WATER_Y - 0.28, groundAt(x, f.z) + 0.08), f.z);
+        tmp.rotation.set(0, Math.atan2(slope, f.dir) + Math.sin(t * (f.scare ? 20 : 6) + f.phase) * 0.15, 0);
+        tmp.scale.setScalar(1); tmp.updateMatrix();
+        fishMesh.setMatrixAt(i, tmp.matrix);
+      });
+      fishMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // The fishing rod lies on the bridge
+    const rodObj = new THREE.Group();
+    {
+      const handle = at(new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.32, 8), lam(0xc8a070)), 0, 0, -0.04);
+      handle.rotation.x = Math.PI / 2;
+      const pole = at(new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.009, 1.4, 6), lam(0x262626)), 0, 0, -0.9);
+      pole.rotation.x = -Math.PI / 2;                               // thin end at the tip (-z)
+      const reel = at(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.025, 12), lam(0x9aa0a6)), 0, -0.035, 0);
+      reel.rotation.z = Math.PI / 2;
+      rodObj.add(handle, pole, reel);
+    }
+    rodObj.position.set(riverX(BRIDGE_Z) + 1.6, 0.12, BRIDGE_Z + 0.45);
+    rodObj.rotation.y = Math.PI / 2;
+    const rod = makeGrabbable(rodObj, 0.04);
+    Object.assign(rod, { name: 'Hengel', aimTool: true, grabDist: 0.3, restLift: 0.02,
+                         handQuat: new THREE.Quaternion(), handPos: V(0, -0.02, 0.06) });
+    rod.home = { position: rodObj.position.clone(), quaternion: rodObj.quaternion.clone() };
+    const TIP = V(0, 0, -1.6);
+
+    const bobber = new THREE.Group();
+    bobber.add(at(new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), lam(0xd62828)), 0, 0.02, 0),
+               at(new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), lam(0xf4f4f4)), 0, -0.015, 0));
+    bobber.visible = false;
+    scene.add(bobber);
+    const LINE_PTS = 12;
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(LINE_PTS * 3), 3));
+    const fishLine = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xf0f0f0 }));
+    fishLine.frustumCulled = false; fishLine.visible = false;
+    scene.add(fishLine);
+    const fishing = { state: 'none', holder: null, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, timer: 0, inWater: false, buzzT: 0 };
+    const castRay = new THREE.Raycaster();
+    castRay.far = 20;
+    const _tip = new THREE.Vector3(), _bv = new THREE.Vector3();
+
+    function splash(vol = 0.5) {
+      const t = actx.currentTime, src = actx.createBufferSource(); src.buffer = noiseBuf;
+      const f = actx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1400;
+      const e = actx.createGain(); e.gain.setValueAtTime(vol, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      src.connect(f).connect(e).connect(shotBus); src.start(t); src.stop(t + 0.35);
+    }
+    function biteDelay() {
+      const near = fishes.filter(f => f.hidden <= 0 && Math.hypot(fishPos(f)[0] - bobber.position.x, f.z - bobber.position.z) < 6).length;
+      return (3 + Math.random() * 6) * (near ? 0.65 : 1.4);
+    }
+    function castLine(holder) {
+      if (holder === camera) castRay.setFromCamera(CENTER, camera);
+      else {
+        const ctrl = controllers[grips.indexOf(holder)];
+        _rot.extractRotation(ctrl.matrixWorld);
+        castRay.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+        castRay.ray.direction.set(0, 0, -1).applyMatrix4(_rot);
+      }
+      const hit = castRay.intersectObjects([riverWater, ground], false)[0];
+      if (hit && hit.distance > 1) {
+        fishing.to.copy(hit.point);
+        fishing.inWater = hit.object === riverWater || riverDist(hit.point.x, hit.point.z) < RIVER.w * 0.85;
+        if (fishing.inWater) fishing.to.y = WATER_Y;
+      } else {                                   // pointing at the sky: it lands some way ahead
+        const d = castRay.ray.direction;
+        _bv.set(d.x, 0, d.z).normalize();
+        fishing.to.copy(castRay.ray.origin).addScaledVector(_bv, 8);
+        const rd = riverDist(fishing.to.x, fishing.to.z);
+        fishing.inWater = rd < RIVER.w * 0.85;
+        fishing.to.y = fishing.inWater ? WATER_Y : groundAt(fishing.to.x, fishing.to.z);
+      }
+      fishing.state = 'fly'; fishing.holder = holder; fishing.t = 0;
+      rodTip(fishing.from);
+      blip(300, 900, 0.25, 0.15, 'sine');        // whoosh
+    }
+    const rodTip = out => rod.obj.localToWorld(out.copy(TIP));
+    function stopFishing() {
+      fishing.state = 'none'; fishing.holder = null;
+      bobber.visible = false; fishLine.visible = false;
+    }
+    function fishAction(holder) {
+      resumeAudio();
+      if (fishing.state === 'none') { castLine(holder); return; }
+      if (fishing.state === 'bite') {
+        let best = null, bd = Infinity;          // that fish is now yours
+        for (const f of fishes) {
+          const d = f.hidden > 0 ? Infinity : Math.hypot(fishPos(f)[0] - bobber.position.x, f.z - bobber.position.z);
+          if (d < bd) { bd = d; best = f; }
+        }
+        if (best) best.hidden = 40;
+        splash(0.8);
+        [0, 120, 240].forEach((ms, i) => setTimeout(() => blip(600 + i * 200, 900 + i * 200, 0.1, 0.3, 'triangle'), ms));
+        if (holder !== camera) buzz(holder, 1, 150);
+        if (addToInventory('fish', 1)) toast('Vis gevangen! (in je inventory)');
+        else { camera.getWorldPosition(_bv); makeItem('fish', _bv.x + 0.4, _bv.z); toast('Vis gevangen! Je inventory is vol: hij ligt naast je'); }
+      }
+      stopFishing();
+    }
+    function updateFishing(dt) {
+      if (fishing.state === 'none') return;
+      if (rod.held !== fishing.holder || dead) { stopFishing(); return; }
+      camera.getWorldPosition(_bv);
+      if (Math.hypot(_bv.x - bobber.position.x, _bv.z - bobber.position.z) > 25 && fishing.state !== 'fly') { stopFishing(); return; }
+      const now = performance.now() / 1000;
+      rodTip(_tip);
+      if (fishing.state === 'fly') {
+        fishing.t = Math.min(1, fishing.t + dt / 0.7);
+        bobber.position.lerpVectors(fishing.from, fishing.to, fishing.t);
+        bobber.position.y += Math.sin(Math.PI * fishing.t) * 1.2;
+        if (fishing.t >= 1) {
+          if (fishing.inWater) { fishing.state = 'wait'; fishing.timer = biteDelay(); splash(0.35); }
+          else { fishing.state = 'land'; fishing.timer = 1.2; }
+        }
+      } else if (fishing.state === 'land') {
+        fishing.timer -= dt;
+        if (fishing.timer <= 0) { stopFishing(); toast('Gooi je lijn in het water'); return; }
+      } else if (fishing.state === 'wait') {
+        bobber.position.y = WATER_Y + 0.01 + Math.sin(now * 2.5) * 0.008;
+        fishing.timer -= dt;
+        if (fishing.timer <= 0) { fishing.state = 'bite'; fishing.timer = 1.4; fishing.buzzT = 0; blip(320, 110, 0.15, 0.5, 'sine'); }
+      } else if (fishing.state === 'bite') {
+        bobber.position.y = WATER_Y - 0.05 + Math.sin(now * 30) * 0.015;   // the float goes under
+        fishing.timer -= dt; fishing.buzzT -= dt;
+        if (fishing.buzzT <= 0) { fishing.buzzT = 0.2; if (fishing.holder !== camera) buzz(fishing.holder, 0.8, 70); }
+        if (fishing.timer <= 0) { fishing.state = 'wait'; fishing.timer = biteDelay() + 2; toast('De vis is weg…'); }
+      }
+      bobber.visible = true; fishLine.visible = true;
+      const pos = lineGeo.attributes.position;
+      const dist = _tip.distanceTo(bobber.position);
+      const sag = fishing.state === 'fly' || fishing.state === 'bite' ? 0.02 : Math.min(0.6, dist * 0.06);
+      for (let i = 0; i < LINE_PTS; i++) {
+        const s = i / (LINE_PTS - 1);
+        _bv.lerpVectors(_tip, bobber.position, s);
+        pos.setXYZ(i, _bv.x, _bv.y - sag * 4 * s * (1 - s), _bv.z);
+      }
+      pos.needsUpdate = true;
+    }
+
+    // VR: short messages low in your view
+    const vrToastCanvas = document.createElement('canvas');
+    vrToastCanvas.width = 512; vrToastCanvas.height = 64;
+    const vrToastTex = new THREE.CanvasTexture(vrToastCanvas); vrToastTex.colorSpace = THREE.SRGBColorSpace;
+    const vrToast = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.04), new THREE.MeshBasicMaterial({ map: vrToastTex, transparent: true, depthTest: false }));
+    vrToast.position.set(0, -0.1, -0.7); vrToast.renderOrder = 1002; vrToast.visible = false;
+    camera.add(vrToast);
+    let vrToastTimer = 0;
+    function showVrToast(msg) {
+      const c = vrToastCanvas.getContext('2d');
+      c.clearRect(0, 0, 512, 64);
+      c.fillStyle = 'rgba(0,0,0,0.6)'; c.beginPath(); c.roundRect(0, 0, 512, 64, 16); c.fill();
+      c.fillStyle = '#fff'; c.font = '30px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(msg, 256, 33, 490);
+      vrToastTex.needsUpdate = true; vrToast.visible = true;
+      clearTimeout(vrToastTimer); vrToastTimer = setTimeout(() => (vrToast.visible = false), 1800);
+    }
+
+    // ---------- Ducks on the river ----------
+    const ducks = [];
+    for (let k = 0; k < 4; k++) {
+      const male = k % 2 === 0;
+      const geo = mergeGeometries([
+        coloredBox(0.2, 0.13, 0.32, 0, 0.065, 0, male ? 0x9a978c : 0x7a5a3c), coloredBox(0.16, 0.09, 0.08, 0, 0.1, 0.15, male ? 0x6a3a28 : 0x7a5a3c),
+        coloredBox(0.11, 0.11, 0.12, 0, 0.19, 0.17, male ? 0x1f6b3a : 0x6e5034), coloredBox(0.06, 0.025, 0.07, 0, 0.17, 0.26, 0xe8b020),
+        coloredBox(0.1, 0.05, 0.08, 0, 0.1, -0.19, 0x2a2a2a), coloredBox(0.022, 0.022, 0.01, -0.05, 0.21, 0.21, 0x111111),
+        coloredBox(0.022, 0.022, 0.01, 0.05, 0.21, 0.21, 0x111111)]);
+      const obj = new THREE.Mesh(geo, animalMat);
+      scene.add(obj);
+      ducks.push({ obj, z: -30 + k * 17 + Math.random() * 6, u: (Math.random() - 0.5) * RIVER.w, dir: k % 2 ? 1 : -1,
+                   scare: 0, quack: 5 + Math.random() * 15, phase: Math.random() * 6 });
+    }
+    const quack = () => { blip(520, 380, 0.16, 0.3, 'square'); setTimeout(() => blip(500, 360, 0.16, 0.25, 'square'), 200); };
+    function updateDucks(dt, head) {
+      const t = performance.now() / 1000;
+      for (const d of ducks) {
+        const x = riverX(d.z) + d.u, dist = Math.hypot(head.x - x, head.z - d.z);
+        if (dist < 4 && d.scare <= 0) { d.scare = 2.5; d.dir = Math.sign(d.z - head.z) || 1; if (dist < 25) quack(); }
+        d.scare = Math.max(0, d.scare - dt);
+        d.z += d.dir * (d.scare > 0 ? 1.3 : 0.12) * dt;
+        if (d.z > 48) d.dir = -1; else if (d.z < -48) d.dir = 1; else if (Math.random() < dt * 0.03) d.dir *= -1;
+        d.u = THREE.MathUtils.clamp(d.u + Math.sin(t * 0.3 + d.phase) * 0.2 * dt, -0.6 * RIVER.w, 0.6 * RIVER.w);
+        d.quack -= dt;
+        if (d.quack <= 0) { d.quack = 10 + Math.random() * 20; if (dist < 20) quack(); }
+        const slope = (riverX(d.z + 0.5) - riverX(d.z - 0.5)) * d.dir;
+        d.obj.position.set(riverX(d.z) + d.u, WATER_Y - 0.03 + Math.sin(t * 2 + d.phase) * 0.008, d.z);
+        d.obj.rotation.set(0, Math.atan2(slope, d.dir), 0);
+      }
+    }
+
+    // ---------- Birds in the sky (flocks, buzzards) and in the bushes ----------
+    const birdBodyGeo = mergeGeometries([new THREE.BoxGeometry(0.05, 0.045, 0.14),
+      (() => { const g = new THREE.BoxGeometry(0.045, 0.045, 0.05); g.translate(0, 0.015, 0.085); return g; })(),
+      (() => { const g = new THREE.BoxGeometry(0.04, 0.01, 0.07); g.translate(0, 0, -0.1); return g; })()]);
+    const wingLGeo = new THREE.BoxGeometry(0.15, 0.008, 0.07); wingLGeo.translate(0.095, 0, 0);
+    const wingRGeo = new THREE.BoxGeometry(0.15, 0.008, 0.07); wingRGeo.translate(-0.095, 0, 0);
+    const SKY_N = 36;
+    const birdMeshes = [birdBodyGeo, wingLGeo, wingRGeo].map(g => {
+      const m = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: 0xffffff }), SKY_N);
+      m.frustumCulled = false; scene.add(m); return m;
+    });
+    const skyBirds = [];
+    const FLOCKS = [{ cx: 10, cz: -25, r: 16, h: 11, w: 0.28 }, { cx: -28, cz: 18, r: 14, h: 15, w: -0.3 }, { cx: -6, cz: -42, r: 12, h: 9, w: 0.34 }];
+    const smallColors = [0x3b3430, 0x5a4a3a, 0x2c2c34, 0x6b5a48];
+    {
+      const c = new THREE.Color();
+      FLOCKS.forEach((f, fi) => { for (let k = 0; k < 8; k++) skyBirds.push({ kind: 'flock', f, s: 1, color: smallColors[(k + fi) % 4],
+        off: V((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 5), phase: Math.random() * 6 }); });
+      skyBirds.push({ kind: 'eagle', f: { cx: -34, cz: -8, r: 15, h: 24, w: 0.11 }, s: 5, color: 0x5a3e28, phase: 0 },
+                    { kind: 'eagle', f: { cx: -30, cz: -28, r: 20, h: 29, w: -0.09 }, s: 5, color: 0x4e3826, phase: 2 });
+      for (let k = 0; k < 10; k++) skyBirds.push({ kind: 'bush', s: 0.9, color: k % 2 ? 0x8a6a4a : 0x4a6a8a, state: 'gone', timer: Math.random() * 3,
+                                                   pos: new THREE.Vector3(), vel: new THREE.Vector3(), t: 0, phase: Math.random() * 6, spot: null });
+      skyBirds.forEach((b, i) => { c.setHex(b.color); birdMeshes.forEach(m => m.setColorAt(i, c)); });
+    }
+    const _m = new THREE.Matrix4(), _rz = new THREE.Matrix4(), _bp = new THREE.Vector3();
+    let eagleCry = 8;
+    function rustle() {
+      const t = actx.currentTime, src = actx.createBufferSource(); src.buffer = noiseBuf;
+      const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2500;
+      const e = actx.createGain(); e.gain.setValueAtTime(0.5, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+      src.connect(f).connect(e).connect(shotBus); src.start(t); src.stop(t + 0.5);
+      [0, 90, 200].forEach(ms => setTimeout(() => blip(3600 + Math.random() * 800, 4400, 0.05, 0.12, 'sine'), ms));
+    }
+    function hideBird(b, head) {                 // a new bush, away from you
+      for (let i = 0; i < 40; i++) {
+        const spot = hideSpots[Math.floor(Math.random() * hideSpots.length)];
+        if (Math.hypot(spot.x - head.x, spot.z - head.z) > 12) { b.spot = spot; b.state = 'hidden'; return; }
+      }
+    }
+    function updateSkyBirds(dt, head) {
+      const t = performance.now() / 1000;
+      skyBirds.forEach((b, i) => {
+        let yaw = 0, pitch = 0, roll = 0, flap = 0, scale = b.s;
+        if (b.kind === 'flock' || b.kind === 'eagle') {
+          const f = b.f, ang = f.w * t + (b.kind === 'eagle' ? b.phase : 0);
+          _bp.set(f.cx + f.r * Math.cos(ang), groundAt(f.cx, f.cz) + f.h + 1.5 * Math.sin(t * 0.4 + b.phase), f.cz + f.r * Math.sin(ang));
+          if (b.off) _bp.add(b.off).add(_hv.set(Math.sin(t + b.phase) * 0.4, Math.sin(t * 1.3 + b.phase) * 0.3, Math.cos(t * 0.8 + b.phase) * 0.4));
+          yaw = Math.atan2(-Math.sin(ang) * Math.sign(f.w), Math.cos(ang) * Math.sign(f.w));
+          if (b.kind === 'eagle') {
+            roll = -0.3 * Math.sign(f.w);
+            flap = 0.1 + (Math.sin(t * 0.25 + b.phase) > 0.85 ? Math.sin(t * 5) * 0.5 : 0);
+          } else flap = Math.sin(t * 0.7 + b.phase) > -0.4 ? Math.sin(t * 18 + b.phase * 3) * 0.75 : 0.15;
+        } else {
+          if (b.state === 'gone') { b.timer -= dt; if (b.timer <= 0) hideBird(b, head); scale = 0; }
+          else if (b.state === 'hidden') {
+            scale = 0;
+            const sp = b.spot;
+            if (!dead && Math.hypot(sp.x - head.x, sp.z - head.z) < 3.2) {        // startled: flies out of the bush
+              b.state = 'fly'; b.t = 0;
+              b.pos.set(sp.x, groundAt(sp.x, sp.z) + 0.6 * sp.s, sp.z);
+              b.vel.set(sp.x - head.x, 0, sp.z - head.z).normalize().multiplyScalar(4); b.vel.y = 2.2;
+              rustle();
+            }
+          } else {
+            b.t += dt; b.vel.y += 1.2 * dt;
+            b.pos.addScaledVector(b.vel, dt);
+            yaw = Math.atan2(b.vel.x, b.vel.z); pitch = -0.4;
+            flap = Math.sin(t * 24 + b.phase) * 0.8;
+            if (b.t > 4) { b.state = 'gone'; b.timer = 25 + Math.random() * 25; }
+          }
+          _bp.copy(b.pos);
+        }
+        tmp.position.copy(_bp); tmp.rotation.set(pitch, yaw, roll, 'YXZ'); tmp.scale.setScalar(scale); tmp.updateMatrix();
+        birdMeshes[0].setMatrixAt(i, tmp.matrix);
+        birdMeshes[1].setMatrixAt(i, _m.multiplyMatrices(tmp.matrix, _rz.makeRotationZ(flap)));
+        birdMeshes[2].setMatrixAt(i, _m.multiplyMatrices(tmp.matrix, _rz.makeRotationZ(-flap)));
+      });
+      birdMeshes.forEach(m => (m.instanceMatrix.needsUpdate = true));
+      eagleCry -= dt;
+      if (eagleCry <= 0) {                       // a buzzard calls now and then
+        eagleCry = 14 + Math.random() * 16;
+        if (head.x < 0) { blip(2300, 1300, 0.9, 0.12, 'sine'); setTimeout(() => blip(2100, 1200, 0.7, 0.08, 'sine'), 1000); }
+      }
+    }
+
+    // ---------- Hedgehogs: shuffle around the bushes, roll up when you come close ----------
+    function tinted(g, color) {
+      const c = new THREE.Color(color), col = new Float32Array(g.attributes.position.count * 3);
+      for (let i = 0; i < col.length; i += 3) { col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return g;
+    }
+    const hedgehogGeo = (() => {
+      const parts = [], up = V(0, 1, 0), q = new THREE.Quaternion();
+      const body = new THREE.SphereGeometry(0.14, 10, 8); body.scale(1, 0.7, 1.25); body.translate(0, 0.09, 0);
+      parts.push(tinted(body, 0x4a3a2a));
+      for (let i = 0; i < 26; i++) {
+        const th = (i * 2.4) % (Math.PI * 2), ph = 0.25 + (i % 5) * 0.22;
+        const p = V(Math.sin(ph) * Math.cos(th) * 0.14, 0.09 + Math.cos(ph) * 0.098, Math.sin(ph) * Math.sin(th) * 0.175);
+        if (p.z > 0.1) continue;
+        const n = V(p.x / 0.0196, (p.y - 0.09) / 0.0096, p.z / 0.0306).normalize();
+        const spike = new THREE.ConeGeometry(0.022, 0.08, 4);
+        spike.applyQuaternion(q.setFromUnitVectors(up, n)); spike.translate(p.x, p.y, p.z);
+        parts.push(tinted(spike, 0x3a2c20));
+      }
+      const snout = new THREE.ConeGeometry(0.045, 0.11, 6); snout.rotateX(Math.PI / 2); snout.translate(0, 0.07, 0.2);
+      const nose = new THREE.SphereGeometry(0.016, 6, 4); nose.translate(0, 0.07, 0.255);
+      parts.push(tinted(snout, 0xc9a37a), tinted(nose, 0x111111));
+      return mergeGeometries(parts);
+    })();
+    const hedgehogs = [];
+    for (let k = 0; k < 7; k++) {
+      const spot = hideSpots[Math.floor((k + 0.5) / 7 * hideSpots.length)];
+      const obj = new THREE.Mesh(hedgehogGeo, animalMat);
+      scene.add(obj);
+      hedgehogs.push({ obj, home: spot, x: spot.x + 0.8, z: spot.z, heading: Math.random() * 6, target: null, wait: 2, curled: 0 });
+    }
+    function updateHedgehogs(dt, head) {
+      const t = performance.now() / 1000;
+      for (const h of hedgehogs) {
+        const dp = Math.hypot(head.x - h.x, head.z - h.z);
+        if (dp > 60) continue;
+        if (dp < 2) h.curled = 5;
+        let moving = false;
+        if (h.curled > 0) h.curled -= dt;
+        else if (h.wait > 0) h.wait -= dt;
+        else {
+          if (!h.target) { const a = Math.random() * Math.PI * 2, r = 1 + Math.random() * 4; h.target = [h.home.x + Math.cos(a) * r, h.home.z + Math.sin(a) * r]; }
+          const tx = h.target[0] - h.x, tz = h.target[1] - h.z, d = Math.hypot(tx, tz);
+          if (d < 0.2 || riverDist(h.target[0], h.target[1]) < RIVER.w + 0.5) { h.target = null; h.wait = 1 + Math.random() * 4; }
+          else {
+            const want = Math.atan2(tx, tz), diff = Math.atan2(Math.sin(want - h.heading), Math.cos(want - h.heading));
+            h.heading += THREE.MathUtils.clamp(diff, -2 * dt, 2 * dt);
+            h.x += Math.sin(h.heading) * 0.3 * dt; h.z += Math.cos(h.heading) * 0.3 * dt; moving = true;
+          }
+        }
+        const curl = h.curled > 0;
+        h.obj.position.set(h.x, groundAt(h.x, h.z) + (moving ? Math.abs(Math.sin(t * 14)) * 0.01 : 0), h.z);
+        h.obj.rotation.set(curl ? 0.5 : 0, h.heading, 0);
+        h.obj.scale.set(curl ? 1.05 : 1, curl ? 0.85 : 1, curl ? 0.8 : 1);
       }
     }
 
@@ -2628,6 +3071,7 @@
       ctrl.addEventListener('selectstart', () => {
         if (menuOpen) return;
         if (ctrl.userData.shop) { useOffer(ctrl.userData.shop); buzz(grips[i], 0.4, 40); return; }
+        if (grips[i].userData.held === rod) { fishAction(grips[i]); return; }
         if (grips[i].userData.held === gun) shootFromGun(grips[i]);
       });
       dolly.add(ctrl);
@@ -2676,6 +3120,7 @@
       resetSurvival();
       resetAnimals();
       resetBushes();
+      stopFishing();
       dolly.position.set(0, 0, 4);
       dolly.rotation.set(0, 0, 0);
       player.vy = 0; player.support = null;
@@ -2758,9 +3203,10 @@
         if (thornTimer <= 0 && move.lengthSq() > 0.01) {
           thornTimer = 1.5;
           for (const grip of grips) buzz(grip, 0.25, 40);
-          if (!renderer.xr.isPresenting) toast('Au, doornen!');
+          toast('Au, doornen!');
         }
       }
+      if (dolly.position.y < -0.05 && riverDist(head.x, head.z) < RIVER.w) speed *= 0.5;   // wading through the river
       dolly.position.addScaledVector(move, speed * dt);
 
       // Collide using the head position (also handles physically walking in room-scale VR)
@@ -2863,6 +3309,11 @@
       updateShots(dt);
       updatePickup(head);
       updateBushes(dt);
+      updateFishing(dt);
+      updateFish(dt, head.x, head.z, dolly.position.y);
+      updateDucks(dt, head);
+      updateSkyBirds(dt, head);
+      updateHedgehogs(dt, head);
       updateShops();
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
