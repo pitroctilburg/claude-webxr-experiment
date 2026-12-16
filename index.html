@@ -60,10 +60,10 @@
     WASD / pijltjes: lopen · Shift: rennen · Spatie: springen · M: menu · Esc: muis los<br />
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
     1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · eten: klik · marktbord: klik op een regel<br />
-    Gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
+    Pluk bramen en bosbessen in het bos (klik op de struik, pas op voor de doorns); gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
     Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
     Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
-    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A: springen · Y: menu · X vasthouden: inventory (kies met je rechterhand of rechter stick) · B: wat je vasthoudt opbergen · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
+    <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A: springen · Y: menu · X vasthouden: inventory (kies met je rechterhand of rechter stick) · B: wat je vasthoudt opbergen · grip bij een bes: plukken · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
   </div>
   <div id="crosshair"></div>
   <div id="action"></div>
@@ -362,6 +362,119 @@
     }
     trunks.count = crowns.count = placed;
     scene.add(trunks, crowns);
+
+    // ---------- Undergrowth: brambles, blueberries, bushes, ferns (instanced) ----------
+    let bseed = 1234;
+    const brand = () => ((bseed = (bseed * 16807) % 2147483647) / 2147483647);
+    function forestFloorSpot(x, z, clearTrees) {
+      if (Math.hypot(x - H.x, z - H.z) < 6.5) return false;
+      if (Math.abs(x - H.x) < 2 && z > H.z && z < ROAD_Z + 3) return false;
+      if (x > -3 && Math.abs(z - ROAD_Z) < 3.5) return false;
+      if (x > CITY.x0 - 8 || inMarket(x, z, 1.5)) return false;
+      if (x < BOUNDS.x0 + 1 || z < BOUNDS.z0 + 1 || z > BOUNDS.z1 - 1) return false;
+      return !trees.some(t => Math.hypot(t.x - x, t.z - z) < clearTrees);
+    }
+    function blobGeo(blobs) {                    // a few squashed spheres merged into one bush
+      return mergeGeometries(blobs.map(([x, y, z, r, sy]) => {
+        const g = new THREE.SphereGeometry(r, 9, 7); g.scale(1, sy, 1); g.translate(x, y, z); return g;
+      }));
+    }
+    const BUSH_KINDS = {
+      bramble:   { count: 45, clear: 1.3, color: [0.09, 0.17, 0.06], berry: 0x1a0620, berries: 12, berryR: 0.045, item: 'blackberry',
+                   geo: blobGeo([[0, 0.45, 0, 0.55, 0.8], [0.4, 0.35, 0.15, 0.4, 0.8], [-0.35, 0.3, -0.2, 0.42, 0.75], [0.05, 0.3, -0.4, 0.38, 0.8]]),
+                   radius: 0.75, height: 0.9 },
+      blueberry: { count: 30, clear: 1.0, color: [0.12, 0.17, 0.08], berry: 0x2c3fa8, berries: 12, berryR: 0.03, item: 'blueberry',
+                   geo: blobGeo([[0, 0.18, 0, 0.35, 0.55], [0.25, 0.14, 0.12, 0.25, 0.55], [-0.22, 0.13, -0.1, 0.26, 0.55]]),
+                   radius: 0.45, height: 0.38 },
+      shrub:     { count: 80, clear: 1.2, color: [0.10, 0.24, 0.08],
+                   geo: blobGeo([[0, 0.55, 0, 0.6, 0.9], [0.35, 0.4, 0.2, 0.42, 0.9], [-0.3, 0.42, 0.25, 0.4, 0.9]]) },
+      fern:      { count: 130, clear: 0.6, color: [0.13, 0.30, 0.08],
+                   geo: mergeGeometries(Array.from({ length: 7 }, (_, i) => {
+                     const g = new THREE.BoxGeometry(0.07, 0.015, 0.55); g.translate(0, 0, 0.27);
+                     g.rotateX(-0.65 - (i % 2) * 0.2); g.rotateY(i / 7 * Math.PI * 2); g.translate(0, 0.05, 0); return g; })) },
+    };
+    const bushes = [];                           // berry bushes only (they can be picked)
+    const berryMeshes = {};
+    {
+      const col = new THREE.Color();
+      for (const [kind, k] of Object.entries(BUSH_KINDS)) {
+        const mesh = new THREE.InstancedMesh(k.geo, new THREE.MeshLambertMaterial({ color: 0xffffff }), k.count);
+        const list = [];
+        for (let tries = 0; list.length < k.count && tries < 4000; tries++) {
+          const a = brand() * Math.PI * 2, dist = 7 + brand() * 48;
+          const x = Math.cos(a) * dist, z = Math.sin(a) * dist - 4;
+          if (!forestFloorSpot(x, z, k.clear)) continue;
+          if (bushes.some(b => Math.hypot(b.x - x, b.z - z) < 1.4) && k.berries) continue;
+          const s = 0.8 + brand() * 0.5, rot = brand() * Math.PI * 2;
+          tmp.position.set(x, 0, z); tmp.rotation.set(0, rot, 0); tmp.scale.setScalar(s); tmp.updateMatrix();
+          mesh.setMatrixAt(list.length, tmp.matrix);
+          col.setRGB(k.color[0] * (0.85 + brand() * 0.3), k.color[1] * (0.85 + brand() * 0.3), k.color[2] * (0.85 + brand() * 0.3));
+          mesh.setColorAt(list.length, col);
+          list.push({ x, z, s, rot, kind, i: list.length });
+        }
+        mesh.count = list.length;
+        mesh.userData.bushes = list;
+        scene.add(mesh);
+        if (!k.berries) continue;
+        // berries on the outside of each bush; picked ones are hidden until they grow back
+        const bm = new THREE.InstancedMesh(new THREE.SphereGeometry(k.berryR, 6, 5), new THREE.MeshLambertMaterial({ color: k.berry }), list.length * k.berries);
+        bm.frustumCulled = false;
+        berryMeshes[kind] = bm;
+        mesh.userData.berryKind = kind;
+        bm.userData.berryKind = kind;            // aiming at a berry counts as aiming at its bush
+        bm.userData.bushes = [];
+        let n = 0;
+        for (const b of list) {
+          b.berries = [];
+          b.mesh = mesh;
+          for (let j = 0; j < k.berries; j++) {
+            const th = brand() * Math.PI * 2, ph = 0.25 + brand() * 0.9;      // upper and outer side
+            const r = k.radius * b.s;
+            const p = new THREE.Vector3(Math.cos(th) * Math.sin(ph) * r, k.height * b.s * (0.35 + 0.6 * Math.cos(ph)), Math.sin(th) * Math.sin(ph) * r);
+            p.x += b.x; p.z += b.z;
+            b.berries.push({ pos: p, i: n, ripe: true, regrowAt: 0 });
+            bm.userData.bushes[n] = b;
+            tmp.position.copy(p); tmp.rotation.set(0, 0, 0); tmp.scale.setScalar(1); tmp.updateMatrix();
+            bm.setMatrixAt(n++, tmp.matrix);
+          }
+          bushes.push(b);
+        }
+        bm.count = n;
+        scene.add(bm);
+      }
+    }
+    const brambles = bushes.filter(b => b.kind === 'bramble');
+    function setBerry(b, berry, ripe) {
+      berry.ripe = ripe;
+      tmp.position.copy(berry.pos); tmp.rotation.set(0, 0, 0); tmp.scale.setScalar(ripe ? 1 : 0); tmp.updateMatrix();
+      const bm = berryMeshes[b.kind];
+      bm.setMatrixAt(berry.i, tmp.matrix); bm.instanceMatrix.needsUpdate = true;
+    }
+    const BERRY_REGROW = 90;                     // seconds
+    function pickBerry(b, near) {                // the ripe berry closest to `near` (or any); null if none
+      let best = null, bd = Infinity;
+      for (const berry of b.berries) {
+        if (!berry.ripe) continue;
+        const d = near ? berry.pos.distanceTo(near) : 0;
+        if (d < bd) { bd = d; best = berry; }
+      }
+      if (!best) return null;
+      setBerry(b, best, false);
+      best.regrowAt = performance.now() / 1000 + BERRY_REGROW * (0.8 + Math.random() * 0.4);
+      return best;
+    }
+    let regrowCheck = 0;
+    function updateBushes(dt) {
+      regrowCheck -= dt;
+      if (regrowCheck > 0) return;
+      regrowCheck = 1;
+      const now = performance.now() / 1000;
+      for (const b of bushes) for (const berry of b.berries) if (!berry.ripe && now >= berry.regrowAt) setBerry(b, berry, true);
+    }
+    function resetBushes() { for (const b of bushes) for (const berry of b.berries) if (!berry.ripe) setBerry(b, berry, true); }
+    // brambles have thorns: walking through one slows you down
+    function inBramble(x, z) { return brambles.find(b => Math.hypot(b.x - x, b.z - z) < 0.7 * b.s) || null; }
+
 
     // ---------- City ----------
     // One merged mesh for all buildings (1 draw call on the Quest); windows come from a tiling texture.
@@ -679,7 +792,7 @@
       grip.userData.held = null;
       grip.addEventListener('connected', e => (grip.userData.source = e.data));
       grip.addEventListener('disconnected', () => (grip.userData.source = null));
-      grip.addEventListener('squeezestart', () => grab(grip));
+      grip.addEventListener('squeezestart', () => { grab(grip); if (!grip.userData.held) pickWithHand(grip); });
       grip.addEventListener('squeezeend', () => release(grip));
       dolly.add(grip);
       grips.push(grip);
@@ -702,6 +815,21 @@
         if (score < bestScore) { best = g; bestScore = score; }
       }
       return best;
+    }
+    function pickWithHand(grip) {
+      grip.getWorldPosition(_p);
+      let best = null, bd = 0.3;                 // a ripe berry within 30 cm of your hand
+      for (const b of bushes) {
+        if (Math.abs(b.x - _p.x) > 1.5 || Math.abs(b.z - _p.z) > 1.5) continue;
+        for (const berry of b.berries) {
+          const d = berry.ripe ? berry.pos.distanceTo(_p) : Infinity;
+          if (d < bd) { bd = d; best = b; }
+        }
+      }
+      if (!best || !pickBerry(best, _p)) return;
+      giveTo(makeItem(BUSH_KINDS[best.kind].item, 0, 0), grip);
+      buzz(grip, 0.3, 30);
+      blip(500, 800, 0.06, 0.25, 'sine');
     }
     function grab(grip) {
       const g = nearest(grip);
@@ -861,7 +989,7 @@
 
     // Runs every frame on desktop: what are we looking at, and where would the held thing go?
     function updateDesktopAim() {
-      desktop.hover = null; desktop.placeAt = null; desktop.catHover = false; desktop.chopTarget = null;
+      desktop.hover = null; desktop.placeAt = null; desktop.catHover = false; desktop.chopTarget = null; desktop.bush = null;
       let text = '';
       if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) {
         actionLabel.textContent = '';
@@ -884,7 +1012,12 @@
             if (d < best) { best = d; g = cand; }
           }
         }
+        const bushHit = hit && hit.distance <= REACH && hit.object.userData.berryKind ? hit.object.userData.bushes[hit.instanceId] : null;
         if (g) { desktop.hover = g; text = 'Klik: oppakken'; }
+        else if (bushHit) {
+          desktop.bush = bushHit;
+          text = bushHit.berries.some(b => b.ripe) ? `Klik: ${ITEMS[BUSH_KINDS[bushHit.kind].item].name.toLowerCase()} plukken` : 'Nog geen rijpe bessen';
+        }
         else if ((hit && hit.distance <= PET_REACH && isInside(hit.object, cat.obj)) || aimNearCat(hit)) {
           desktop.catHover = true;
           text = desktop.petting ? 'Prrrr…' : 'Muisknop vasthouden: aaien';
@@ -927,6 +1060,11 @@
         else if (held && held.food) eat(held);
         else if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
         else if (desktop.hover) desktopPickUp(desktop.hover);
+        else if (desktop.bush) {
+          const item = BUSH_KINDS[desktop.bush.kind].item;
+          if (!inventory.includes(null) && !inventory.some(e => isStack(e) && e.type === item && e.count < MAX_STACK)) toast('Je inventory zit vol');
+          else if (pickBerry(desktop.bush, raycaster.ray.origin)) { addToInventory(item, 1); toast('+1 ' + ITEMS[item].name); blip(500, 800, 0.06, 0.25, 'sine'); }
+        }
         else if (desktop.catHover) desktop.petting = true;
       } else if (e.button === 2 && held) {
         desktopLetGo('throw');
@@ -2032,6 +2170,12 @@
       bone.rotation.z = Math.PI / 2; g.add(bone);
       return g;
     }
+    function berryBunch(color, r) {
+      const g = new THREE.Group(), m = lam(color);
+      for (const [x, y, z] of [[0, 1, 0], [1.6, 1, 0.4], [-1.4, 1, 0.8], [0.3, 1, -1.6], [0.2, 2.5, 0.1]])
+        g.add(at(new THREE.Mesh(new THREE.SphereGeometry(r, 7, 5), m), x * r, y * r, z * r));
+      return g;
+    }
     const ITEMS = {
       wood:    { name: 'Hout', height: 0.14, build() {
                    const g = new THREE.Group(), cut = lam(0xd9b27a);
@@ -2055,6 +2199,8 @@
       cheese:  { name: 'Kaas', food: 25, height: 0.07, build() {
                    const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.07, 3), lam(0xf2c94c)), 0, 0.035, 0);
                    g.add(m); return g; } },
+      blackberry: { name: 'Bramen', food: 8, height: 0.05, build: () => berryBunch(0x2a0d2e, 0.018) },
+      blueberry:  { name: 'Bosbessen', food: 6, height: 0.04, build: () => berryBunch(0x34418f, 0.014) },
       sausage: { name: 'Worst', food: 35, height: 0.05, build() {
                    const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.14, 4, 8), lam(0x8b3a2a)), 0, 0.025, 0);
                    m.rotation.z = Math.PI / 2; g.add(m); return g; } },
@@ -2189,7 +2335,7 @@
       } };
     // three food stalls on one side of the road, two other shops on the other
     makeShop('Bakker', 0xc77d2e, 30, 5.2, [buy('bread', 3), buy('pie', 8)]);
-    makeShop('Fruit & kaas', 0x4f9a3c, 36.5, 5.2, [buy('apple', 1), buy('cheese', 4)]);
+    makeShop('Fruit & kaas', 0x4f9a3c, 36.5, 5.2, [buy('apple', 1), buy('cheese', 4), sell('blackberry', 1, true)]);
     makeShop('Grill', 0xb8382c, 43, 5.2, [buy('sausage', 4), cook]);
     makeShop('Houthandel', 0x7a5530, 32, 14.8, [sell('wood', 2), sell('wood', 2, true)]);
     makeShop('Slager', 0x9c2a3a, 40, 14.8, [sell('meat', 3), sell('meat', 3, true), buy('meat', 5)]);
@@ -2395,6 +2541,7 @@
       resetTrees();
       resetSurvival();
       resetAnimals();
+      resetBushes();
       dolly.position.set(0, 0, 4);
       dolly.rotation.set(0, 0, 0);
       player.vy = 0; player.support = null;
@@ -2418,6 +2565,7 @@
       side.crossVectors(fwd, UP).normalize(); // points to the right
     }
 
+    let thornTimer = 0;
     function update(dt) {
       move.set(0, 0, 0);
       headForward();
@@ -2469,6 +2617,16 @@
       }
 
       if (move.lengthSq() > 1) move.normalize();
+      const thorns = inBramble(head.x, head.z);
+      if (thorns) {
+        speed *= 0.4;
+        thornTimer -= dt;
+        if (thornTimer <= 0 && move.lengthSq() > 0.01) {
+          thornTimer = 1.5;
+          for (const grip of grips) buzz(grip, 0.25, 40);
+          if (!renderer.xr.isPresenting) toast('Au, doornen!');
+        }
+      }
       dolly.position.addScaledVector(move, speed * dt);
 
       // Collide using the head position (also handles physically walking in room-scale VR)
@@ -2568,6 +2726,7 @@
       updateSurvival(dt);
       updateShots(dt);
       updatePickup(head);
+      updateBushes(dt);
       updateShops();
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
