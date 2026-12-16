@@ -61,6 +61,7 @@
     Klik: oppakken / neerzetten · Rechtsklik: gooien · Scroll: dichterbij/verder · Muisknop vasthouden op de kat: aaien<br />
     1–5: uit je inventory pakken · R: opbergen · bijl: klik = hakken · geweer: klik = schieten · eten: klik · marktbord: klik op een regel<br />
     Pluk bramen en bosbessen in het bos (klik op de struik, pas op voor de doorns); gehakte bomen geven hout; loop over spullen om ze op te rapen. Op de markt bij de stad koop je eten en verkoop je hout en vlees<br />
+    In het bos wonen ook konijnen en vossen (ze zijn schuw; vossen jagen op konijnen). In het westen ligt een heuvelachtig gebied<br />
     Pas op voor beren en herten in het bos. Je hebt 3 levens en moet eten (vlees) om niet te verhongeren<br />
     Volg het pad vanaf de deur en dan de weg naar het oosten: daar ligt de stad<br />
     <small>Quest: druk op ENTER VR · linker stick lopen · rechter stick draaien · grip-knop: oppakken · A: springen · Y: menu · X vasthouden: inventory (kies met je rechterhand of rechter stick) · B: wat je vasthoudt opbergen · grip bij een bes: plukken · hand bij de kat: aaien · bijl: hakken op een boom · geweer: trigger = schieten · eten: naar je mond brengen · markt: wijs naar een bord + trigger</small>
@@ -165,6 +166,34 @@
     const left = H.x - H.w / 2, right = H.x + H.w / 2;
     const door = { w: 1.2, h: 2.15 };
     const win = { w: 1.6, y0: 1.0, y1: 1.9 };
+
+    // ---------- Terrain: flat where you live and walk, rolling forest, real hills in the west ----------
+    const smooth = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+    const boxDist = (x, z, x0, x1, z0, z1) => Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
+    function groundAt(x, z) {
+      const d = Math.min(
+        Math.hypot(x - H.x, z - H.z) - 9,                                   // clearing around the cabin
+        boxDist(x, z, H.x - 2.5, H.x + 2.5, H.z, ROAD_Z + 2),                // path to the road
+        boxDist(x, z, -3, CITY.x1 + 20, ROAD_Z - 4, ROAD_Z + 4),             // the road
+        MARKET.x0 - 3 - x);                                                  // market and city
+      const flat = smooth(0, 10, d);
+      if (flat === 0) return 0;
+      const rolling = 0.35 * (Math.sin(x * 0.13 + 0.5) * Math.sin(z * 0.11 + 1.7) + 1) +
+                      0.25 * (Math.sin(x * 0.29 + 2) * Math.cos(z * 0.23) + 1);
+      const hills = smooth(-12, -30, x) * (3.2 * (Math.sin(x * 0.08 + 1) * Math.cos(z * 0.07 + 0.4) + 1) +
+                                           1.3 * (Math.sin(z * 0.19 + x * 0.05) + 1));
+      return flat * (rolling + hills);
+    }
+    {
+      const geo = new THREE.PlaneGeometry(340, 260, 170, 130);
+      geo.rotateX(-Math.PI / 2); geo.translate(40, 0, 0);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) pos.setY(i, groundAt(pos.getX(i), pos.getZ(i)));
+      geo.computeVertexNormals();
+      ground.geometry.dispose();
+      ground.geometry = geo;
+      ground.rotation.x = 0; ground.position.x = 0;
+    }
 
     const pathMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 8), mat.path);
     pathMesh.rotation.x = -Math.PI / 2;
@@ -347,7 +376,7 @@
 
       const s = 0.8 + rand() * 0.8;
       const rot = rand() * Math.PI;
-      tmp.position.set(x, 0, z);
+      tmp.position.set(x, groundAt(x, z) - 0.1, z);
       tmp.rotation.set(0, rot, 0);
       tmp.scale.set(s, s, s);
       tmp.updateMatrix();
@@ -406,7 +435,7 @@
           if (!forestFloorSpot(x, z, k.clear)) continue;
           if (bushes.some(b => Math.hypot(b.x - x, b.z - z) < 1.4) && k.berries) continue;
           const s = 0.8 + brand() * 0.5, rot = brand() * Math.PI * 2;
-          tmp.position.set(x, 0, z); tmp.rotation.set(0, rot, 0); tmp.scale.setScalar(s); tmp.updateMatrix();
+          tmp.position.set(x, groundAt(x, z) - 0.05, z); tmp.rotation.set(0, rot, 0); tmp.scale.setScalar(s); tmp.updateMatrix();
           mesh.setMatrixAt(list.length, tmp.matrix);
           col.setRGB(k.color[0] * (0.85 + brand() * 0.3), k.color[1] * (0.85 + brand() * 0.3), k.color[2] * (0.85 + brand() * 0.3));
           mesh.setColorAt(list.length, col);
@@ -431,7 +460,7 @@
             const th = brand() * Math.PI * 2, ph = 0.25 + brand() * 0.9;      // upper and outer side
             const r = k.radius * b.s;
             const p = new THREE.Vector3(Math.cos(th) * Math.sin(ph) * r, k.height * b.s * (0.35 + 0.6 * Math.cos(ph)), Math.sin(th) * Math.sin(ph) * r);
-            p.x += b.x; p.z += b.z;
+            p.x += b.x; p.z += b.z; p.y += groundAt(b.x, b.z) - 0.05;
             b.berries.push({ pos: p, i: n, ripe: true, regrowAt: 0 });
             bm.userData.bushes[n] = b;
             tmp.position.copy(p); tmp.rotation.set(0, 0, 0); tmp.scale.setScalar(1); tmp.updateMatrix();
@@ -859,7 +888,7 @@
     }
     function supportHeight(x, z, maxY) {
       const b = surfaceBelow(x, z, maxY);
-      return b ? b.max.y : 0;
+      return b ? b.max.y : groundAt(x, z);
     }
     const _e = new THREE.Euler();
     function restPose(g, obj, yaw) {           // how it lies on a surface: upright, or (axe) flat on its side
@@ -1113,7 +1142,7 @@
     for (let i = 0; i < BIRD_COUNT && birdTrees.length; i++) {
       const tree = birdTrees[Math.floor(i * birdTrees.length / BIRD_COUNT)];
       const anchor = new THREE.Object3D();
-      anchor.position.set(tree.x, 4 + Math.random() * 1.5, tree.z);
+      anchor.position.set(tree.x, groundAt(tree.x, tree.z) + 4 + Math.random() * 1.5, tree.z);
       scene.add(anchor);
       const out = actx.createGain();
       const audio = new THREE.PositionalAudio(listener);
@@ -1632,7 +1661,7 @@
     const felled = [];                          // { tree, group, stump, axis, angle, speed, landed, age }
 
     function setTreeMatrix(tree, tiltX = 0, tiltZ = 0, hidden = false) {
-      tmp.position.set(tree.x, 0, tree.z);
+      tmp.position.set(tree.x, groundAt(tree.x, tree.z) - 0.1, tree.z);
       tmp.rotation.set(tiltX, tree.rot, tiltZ);
       tmp.scale.setScalar(hidden ? 0 : tree.s);
       tmp.updateMatrix();
@@ -1655,12 +1684,12 @@
       tree.r = 0.2 * tree.s;                    // the stump still blocks you
       setTreeMatrix(tree, 0, 0, true);
       const stump = new THREE.Mesh(stumpGeo, stumpMats);
-      stump.position.set(tree.x, 0, tree.z);
+      stump.position.set(tree.x, groundAt(tree.x, tree.z) - 0.05, tree.z);
       stump.scale.set(tree.s, 1, tree.s);
       scene.add(stump);
       // a normal (non-instanced) copy of the tree that tips over, away from you
       const group = new THREE.Group();
-      group.position.set(tree.x, 0.25, tree.z);
+      group.position.set(tree.x, groundAt(tree.x, tree.z) + 0.25, tree.z);
       const color = new THREE.Color(); crowns.getColorAt(tree.i, color); color.multiply(mat.leaves.color); // same tint as the instanced crown
       const t = new THREE.Mesh(trunkGeo, mat.trunk), c = new THREE.Mesh(crownGeo, new THREE.MeshLambertMaterial({ color }));
       for (const m of [t, c]) { m.scale.setScalar(tree.s); m.position.y = -0.2; m.rotation.y = tree.rot; group.add(m); }
@@ -1844,7 +1873,9 @@
       pos.setXYZ(0, start.x, start.y, start.z); pos.setXYZ(1, end.x, end.y, end.z); pos.needsUpdate = true;
       tracer.visible = true; flash.visible = true; flash.position.copy(start); tracerTime = 0.06;
       // a shot scares the deer nearby
-      for (const a of animals) if (a.kind === 'deer' && a.state !== 'dead' && Math.hypot(a.x - origin.x, a.z - origin.z) < 30) { a.state = 'flee'; a.timer = 6; }
+      for (const a of animals) if (a.kind !== 'bear' && a.state !== 'dead' && a.state !== 'gone' && Math.hypot(a.x - origin.x, a.z - origin.z) < 30) {
+        a.state = 'flee'; a.timer = 6; a.fleeFrom = { x: origin.x, z: origin.z };
+      }
       if (hit) { const a = animalOf(hit.object); if (a) hurtAnimal(a); }
     }
     function updateShots(dt) {
@@ -1866,7 +1897,26 @@
     function buildAnimal(kind, stag) {
       const root = new THREE.Group(), parts = [];
       let legW, legH, legPos;
-      if (kind === 'bear') {
+      if (kind === 'rabbit') {
+        const fur = 0x8a7560, light = 0xd8cfc0, dark = 0x1a1a1a, pink = 0xd89a9a;
+        parts.push(coloredBox(0.2, 0.18, 0.3, 0, 0.13, 0, fur), coloredBox(0.15, 0.14, 0.15, 0, 0.24, 0.17, fur),
+                   coloredBox(0.04, 0.16, 0.025, -0.04, 0.38, 0.14, fur), coloredBox(0.04, 0.16, 0.025, 0.04, 0.38, 0.14, fur),
+                   coloredBox(0.025, 0.12, 0.01, -0.04, 0.38, 0.153, pink), coloredBox(0.025, 0.12, 0.01, 0.04, 0.38, 0.153, pink),
+                   coloredBox(0.08, 0.08, 0.06, 0, 0.17, -0.17, light), coloredBox(0.14, 0.05, 0.24, 0, 0.04, 0.02, light),
+                   coloredBox(0.03, 0.03, 0.02, -0.05, 0.27, 0.245, dark), coloredBox(0.03, 0.03, 0.02, 0.05, 0.27, 0.245, dark));
+        root.add(new THREE.Mesh(mergeGeometries(parts), animalMat));
+        return { root, legs: [] };
+      }
+      if (kind === 'fox') {
+        const fur = 0xc4622d, white = 0xf0e8dc, dark = 0x2a1a12;
+        parts.push(coloredBox(0.22, 0.22, 0.55, 0, 0.36, 0, fur), coloredBox(0.18, 0.16, 0.12, 0, 0.3, 0.2, white),
+                   coloredBox(0.2, 0.17, 0.18, 0, 0.47, 0.34, fur), coloredBox(0.09, 0.08, 0.14, 0, 0.43, 0.48, white),
+                   coloredBox(0.04, 0.04, 0.03, 0, 0.45, 0.555, dark),
+                   coloredBox(0.06, 0.1, 0.03, -0.06, 0.6, 0.31, dark), coloredBox(0.06, 0.1, 0.03, 0.06, 0.6, 0.31, dark),
+                   coloredBox(0.03, 0.03, 0.02, -0.05, 0.5, 0.43, dark), coloredBox(0.03, 0.03, 0.02, 0.05, 0.5, 0.43, dark),
+                   coloredBox(0.12, 0.12, 0.42, 0, 0.32, -0.45, fur, 0.35), coloredBox(0.1, 0.1, 0.1, 0, 0.21, -0.66, white, 0.35));
+        legW = 0.05; legH = 0.27; legPos = [[-0.07, 0.2], [0.07, 0.2], [-0.07, -0.2], [0.07, -0.2]];
+      } else if (kind === 'bear') {
         const fur = 0x4a3222, dark = 0x111111, muzzle = 0x7a5a40;
         parts.push(coloredBox(0.8, 0.75, 1.5, 0, 0.88, 0, fur), coloredBox(0.5, 0.45, 0.5, 0, 1.08, 0.9, fur),
                    coloredBox(0.26, 0.2, 0.26, 0, 1.0, 1.22, muzzle), coloredBox(0.1, 0.07, 0.05, 0, 1.05, 1.36, dark),
@@ -1886,14 +1936,16 @@
         legW = 0.08; legH = 0.85; legPos = [[-0.14, 0.38], [0.14, 0.38], [-0.14, -0.38], [0.14, -0.38]];
       }
       root.add(new THREE.Mesh(mergeGeometries(parts), animalMat));
-      const legGeo = coloredBox(legW, legH, legW, 0, -legH / 2, 0, kind === 'bear' ? 0x3d291c : 0x8a5c36);
+      const legGeo = coloredBox(legW, legH, legW, 0, -legH / 2, 0, { bear: 0x3d291c, deer: 0x8a5c36, fox: 0x2a1a12 }[kind]);
       const legs = legPos.map(([x, z]) => { const l = new THREE.Mesh(legGeo, animalMat); l.position.set(x, legH, z); root.add(l); return l; });
       return { root, legs };
     }
 
     const ANIMAL = {
-      bear: { hp: 3, walk: 0.9, run: 3.0, radius: 0.6, meat: 2, see: 14 },
-      deer: { hp: 1, walk: 1.2, run: 4.5, radius: 0.4, meat: 1, see: 5 },
+      bear:   { hp: 3, walk: 0.9, run: 3.0, radius: 0.6, meat: 2, see: 14, side: 0.35, stride: 5 },
+      deer:   { hp: 1, walk: 1.2, run: 4.5, radius: 0.4, meat: 1, see: 5, side: 0.2, stride: 4.5 },
+      rabbit: { hp: 1, walk: 0.7, run: 5.0, radius: 0.15, meat: 1, see: 6, side: 0.08, stride: 9 },   // shy: runs away
+      fox:    { hp: 1, walk: 1.0, run: 5.5, radius: 0.25, meat: 1, see: 9, side: 0.12, stride: 7 },   // shy, hunts rabbits
     };
     const animals = [];
     let aseed = 99;
@@ -1914,7 +1966,7 @@
                          cooldown: 0, phase: 0, dead: 0, meatDone: false, off: false, target: null });
       a.obj.visible = true;
       a.obj.rotation.set(0, a.heading, 0);
-      a.obj.position.set(x, 0, z);
+      a.obj.position.set(x, groundAt(x, z), z);
     }
     for (let k = 0; k < 10; k++) {
       const kind = k < 4 ? 'bear' : 'deer';
@@ -1930,6 +1982,17 @@
       circleColliders.push(a);                   // you can't walk through them (switched off when dead)
       spawnAnimal(a, { x: 0, z: 4 });
     }
+    for (let k = 0; k < 16; k++) {               // 12 rabbits, 4 foxes: they don't block you
+      const kind = k < 12 ? 'rabbit' : 'fox';
+      const { root, legs } = buildAnimal(kind);
+      scene.add(root);
+      const a = { kind, obj: root, legs, r: ANIMAL[kind].radius, x: 0, z: 0, bus: actx.createGain() };
+      const au = new THREE.PositionalAudio(listener);
+      au.setNodeSource(a.bus); au.setRefDistance(3); au.position.y = 0.3;
+      root.add(au);
+      animals.push(a);
+      spawnAnimal(a, { x: 0, z: 4 });
+    }
     const animalOf = obj => animals.find(a => isInside(obj, a.obj)) || null;
 
     const growl = a => { blip(90, 55, 0.9, 0.8, 'sawtooth', a.bus); blip(70, 45, 0.9, 0.5, 'square', a.bus); };
@@ -1937,7 +2000,8 @@
       const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 700;
       const e = actx.createGain(); e.gain.setValueAtTime(0.8, t); e.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
       s.connect(f).connect(e).connect(a.bus); s.start(t); s.stop(t + 0.35); };
-    const yelp = a => blip(a.kind === 'bear' ? 220 : 700, a.kind === 'bear' ? 120 : 400, 0.35, 0.6, 'triangle', a.bus);
+    const YELP = { bear: [220, 120], deer: [700, 400], rabbit: [1400, 900], fox: [900, 500] };
+    const yelp = a => blip(YELP[a.kind][0], YELP[a.kind][1], 0.35, 0.6, 'triangle', a.bus);
 
     function hurtAnimal(a) {
       if (a.state === 'dead') return;
@@ -1948,7 +2012,7 @@
         return;
       }
       if (a.kind === 'bear') { a.state = 'chase'; growl(a); }
-      else { a.state = 'flee'; a.timer = 8; }
+      else { a.state = 'flee'; a.timer = 8; camera.getWorldPosition(_hv); a.fleeFrom = { x: _hv.x, z: _hv.z }; }
     }
 
     function moveAnimal(a, wantHeading, speed, dt) {
@@ -1964,7 +2028,7 @@
         const dx = nx - t.x, dz = nz - t.z, d = Math.hypot(dx, dz), min = t.r + a.r;
         if (d < min && d > 1e-4) { nx = t.x + dx / d * min; nz = t.z + dz / d * min; }
       }
-      a.phase += step * (a.kind === 'bear' ? 5 : 4.5);
+      a.phase += step * ANIMAL[a.kind].stride;
       a.x = nx; a.z = nz;
       return step;
     }
@@ -1978,7 +2042,7 @@
         if (a.state === 'dead') {
           a.dead += dt;
           a.obj.rotation.z = Math.min(Math.PI / 2, a.dead * 3);          // falls on its side
-          a.obj.position.y = Math.sin(a.obj.rotation.z) * (a.kind === 'bear' ? 0.35 : 0.2);
+          a.obj.position.y = groundAt(a.x, a.z) + Math.sin(a.obj.rotation.z) * spec.side;
           if (a.dead > 1 && !a.meatDone) {
             a.meatDone = true;
             for (let m = 0; m < spec.meat; m++) spawnMeat(a.x + (m - 0.5) * 0.5, a.z + 0.3);
@@ -1988,6 +2052,12 @@
           if (a.dead > 60) spawnAnimal(a, { x: px, z: pz });             // a new one, far from you
           continue;
         }
+        if (a.state === 'gone') {                                        // caught by a fox
+          a.dead += dt;
+          if (a.dead > 40) spawnAnimal(a, { x: px, z: pz });
+          continue;
+        }
+        if (a.kind === 'rabbit' || a.kind === 'fox') { updateShyAnimal(a, spec, dt, px, pz); continue; }
         const dx = px - a.x, dz = pz - a.z, d = Math.hypot(dx, dz), toPlayer = Math.atan2(dx, dz);
         let speed = 0;
         if (a.state === 'idle' || a.state === 'wander') {
@@ -2026,11 +2096,75 @@
           speed = moveAnimal(a, toPlayer + Math.PI, a.state === 'flee' ? spec.run : 2, dt);
           if (a.timer <= 0) a.state = a.state === 'retreat' && !playerSafe ? 'chase' : 'idle';
         }
-        a.obj.position.set(a.x, 0, a.z);
+        a.obj.position.set(a.x, groundAt(a.x, a.z), a.z);
         a.obj.rotation.set(0, a.heading, 0);
         const swing = speed > 0 ? Math.sin(a.phase) * (speed / dt > 2 ? 0.7 : 0.4) : 0;
         a.legs.forEach((l, i) => (l.rotation.x = (i === 0 || i === 3) ? swing : -swing));
       }
+    }
+    // Rabbits and foxes: wander, run from you (rabbits also from foxes); foxes hunt rabbits
+    function wanderStep(a, spec, dt) {
+      if (a.state !== 'wander') {
+        a.state = 'idle';
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const ang = arand() * Math.PI * 2, r = 3 + arand() * 8;
+          a.target = [a.x + Math.cos(ang) * r, a.z + Math.sin(ang) * r]; a.state = 'wander';
+        }
+        return 0;
+      }
+      if (!a.target) { a.state = 'idle'; a.timer = 1; return 0; }
+      const tx = a.target[0] - a.x, tz = a.target[1] - a.z;
+      if (Math.hypot(tx, tz) < 0.4) { a.state = 'idle'; a.timer = 1.5 + arand() * 4; a.target = null; return 0; }
+      return moveAnimal(a, Math.atan2(tx, tz), spec.walk, dt);
+    }
+    function updateShyAnimal(a, spec, dt, px, pz) {
+      let speed = 0;
+      // what scares it: you, and (for a rabbit) a fox nearby
+      let threat = null, td = Infinity;
+      const dp = Math.hypot(px - a.x, pz - a.z);
+      if (!dead && dp < spec.see) { threat = { x: px, z: pz }; td = dp; }
+      if (a.kind === 'rabbit') for (const f of animals) {
+        if (f.kind !== 'fox' || f.state === 'dead' || f.state === 'gone') continue;
+        const fd = Math.hypot(f.x - a.x, f.z - a.z);
+        if (fd < 5 && fd < td) { threat = f; td = fd; }
+      }
+      if (threat) { a.state = 'flee'; a.timer = Math.max(a.timer, 2); a.fleeFrom = { x: threat.x, z: threat.z }; }
+      if (a.state === 'flee') {
+        a.timer -= dt;
+        if (a.timer <= 0) { a.state = 'idle'; a.timer = 1 + arand() * 3; }
+        else speed = moveAnimal(a, Math.atan2(a.x - a.fleeFrom.x, a.z - a.fleeFrom.z), spec.run, dt);
+      } else if (a.kind === 'fox' && a.state === 'eat') {
+        a.timer -= dt;
+        if (a.timer <= 0) { a.state = 'idle'; a.timer = 2; }
+      } else if (a.kind === 'fox' && a.cooldown <= 0 && (a.prey = huntTarget(a))) {
+        a.state = 'hunt';
+        const r = a.prey, rd = Math.hypot(r.x - a.x, r.z - a.z);
+        if (rd < 0.45) {                                                 // caught it
+          r.state = 'gone'; r.dead = 0; r.obj.visible = false; yelp(r);
+          a.state = 'eat'; a.timer = 6; a.cooldown = 25; a.prey = null;
+        } else speed = moveAnimal(a, Math.atan2(r.x - a.x, r.z - a.z), spec.run * 0.85, dt);
+      } else {
+        if (a.state === 'hunt') a.state = 'idle';
+        speed = wanderStep(a, spec, dt);
+      }
+      const g = groundAt(a.x, a.z);
+      a.obj.rotation.set(a.state === 'eat' ? 0.3 : 0, a.heading, 0);
+      if (a.kind === 'rabbit') a.obj.position.set(a.x, g + (speed > 0 ? Math.abs(Math.sin(a.phase)) * (speed / dt > 2 ? 0.22 : 0.1) : 0), a.z);
+      else {
+        a.obj.position.set(a.x, g, a.z);
+        const swing = speed > 0 ? Math.sin(a.phase) * (speed / dt > 2 ? 0.8 : 0.45) : 0;
+        a.legs.forEach((l, i) => (l.rotation.x = (i === 0 || i === 3) ? swing : -swing));
+      }
+    }
+    function huntTarget(fox) {
+      let best = null, bd = 14;
+      for (const r of animals) {
+        if (r.kind !== 'rabbit' || r.state === 'dead' || r.state === 'gone') continue;
+        const d = Math.hypot(r.x - fox.x, r.z - fox.z);
+        if (d < bd) { bd = d; best = r; }
+      }
+      return best;
     }
     // the forest-ish area where animals notice you (not in the city)
     const inForestish = (x, z) => x < CITY.x0 - 6 && !inMarket(x, z, 1);
@@ -2665,7 +2799,7 @@
       // stay on the mattress while it is pressed in, even if your feet are below its top
       let sup = (player.support === mattressBox && insideXZ(mattressBox, x, z))
         ? mattressBox : surfaceBelow(x, z, feet + STEP_UP);
-      const groundY = sup ? sup.max.y : 0;
+      const groundY = sup ? sup.max.y : groundAt(x, z);
       player.support = sup;
 
       if (sup === mattressBox) {
@@ -2683,6 +2817,8 @@
         const rest = groundY - GRAVITY_P / BED_K;
         if (Math.abs(player.vy) < 0.15 && Math.abs(feet - rest) < 0.01) { player.vy = 0; feet = rest; }
       } else {
+        // walking downhill: stay on the ground instead of "falling" a little every frame
+        if (!sup && !wantJump && player.vy <= 0 && feet > groundY && feet - groundY < 0.3) feet = groundY;
         const grounded = feet <= groundY + 0.001 && player.vy <= 0;
         if (grounded) {
           player.vy = 0;
