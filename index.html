@@ -61,9 +61,10 @@
     <small>
     Je hebt 3 levens en moet eten. Pas op voor beren en herten.<br />
     Hak bomen voor hout, pluk bessen, vis in de rivier ten westen (hengel op de brug).<br />
-    Op de markt aan de weg naar de stad koop je eten en verkoop je hout, vlees en vis.<br />
+    Op de markt aan de weg naar de stad koop je eten en medicijn (+1 leven) en verkoop je hout, vlees en vis.<br />
+    Op de boerderij aan de weg: koe melken, schaap knippen (schaar bij de schuur), paard rijden. Aan de rivier ligt een boot.<br />
     Quest: linker stick lopen · rechter stick draaien · grip: pakken / plukken · trigger: gebruiken<br />
-    A: springen · B: opbergen · X vasthouden: inventory · Y: menu · eten: naar je mond brengen
+    A: springen / afstappen · B: opbergen · X vasthouden: inventory · Y: menu · eten: naar je mond brengen
     </small>
   </div>
   <div id="crosshair"></div>
@@ -142,7 +143,9 @@
     // The world: forest around the cabin, a dirt road east to a small city
     const CITY = { x0: 50, x1: 110, z0: -30, z1: 30, step: 20, street: 8 };
     const ROAD_Z = 10;
-    const MARKET = { x0: 23, x1: 47, z0: 1, z1: 19 };   // market at the edge of the city, along the road
+    const MARKET = { x0: 15, x1: 47, z0: 1, z1: 19 };   // market at the edge of the city, along the road
+    const FARM = { x0: 4, x1: 21, z0: 20, z1: 38, gate: 12.5 };   // fenced farm south of the road
+    const inFarm = (x, z, m = 0) => x > FARM.x0 - m && x < FARM.x1 + m && z > FARM.z0 - m && z < FARM.z1 + m;
     const inMarket = (x, z, m = 0) => x > MARKET.x0 - m && x < MARKET.x1 + m && z > MARKET.z0 - m && z < MARKET.z1 + m;
     const BOUNDS = { x0: -55, x1: CITY.x1 + 8, z0: -55, z1: 55 };
 
@@ -187,6 +190,7 @@
     function landAt(x, z) {
       const d = Math.min(
         boxDist(x, z, riverX(BRIDGE_Z) - BRIDGE_HALF - 7, -3, BRIDGE_Z - 1.5, BRIDGE_Z + 1.5),   // path to the bridge
+        boxDist(x, z, FARM.x0 - 3, FARM.x1 + 3, ROAD_Z, FARM.z1 + 3),         // the farm
         Math.hypot(x - H.x, z - H.z) - 9,                                   // clearing around the cabin
         boxDist(x, z, H.x - 2.5, H.x + 2.5, H.z, ROAD_Z + 2),                // path to the road
         boxDist(x, z, -3, CITY.x1 + 20, ROAD_Z - 4, ROAD_Z + 4),             // the road
@@ -388,6 +392,7 @@
       if (x > CITY.x0 - 8) continue;                               // the city
       if (inMarket(x, z, 2)) continue;                             // the market
       if (riverDist(x, z) < RIVER.w + 1.5 || nearBridgePath(x, z)) continue;   // the river and the way to the bridge
+      if (inFarm(x, z, 3)) continue;                               // the farm
       if (circleColliders.some(c => Math.hypot(c.x - x, c.z - z) < 1.6)) continue;
 
       const s = 0.8 + rand() * 0.8;
@@ -416,7 +421,7 @@
       if (Math.abs(x - H.x) < 2 && z > H.z && z < ROAD_Z + 3) return false;
       if (x > -3 && Math.abs(z - ROAD_Z) < 3.5) return false;
       if (x > CITY.x0 - 8 || inMarket(x, z, 1.5)) return false;
-      if (riverDist(x, z) < RIVER.w + 1 || nearBridgePath(x, z)) return false;
+      if (riverDist(x, z) < RIVER.w + 1 || nearBridgePath(x, z) || inFarm(x, z, 2)) return false;
       if (x < BOUNDS.x0 + 1 || z < BOUNDS.z0 + 1 || z > BOUNDS.z1 - 1) return false;
       return !trees.some(t => Math.hypot(t.x - x, t.z - z) < clearTrees);
     }
@@ -918,7 +923,7 @@
           if (d < bd) { bd = d; best = b; }
         }
       }
-      if (!best || !pickBerry(best, _p)) return;
+      if (!best || !pickBerry(best, _p)) { handInteract(grip); return; }
       giveTo(makeItem(BUSH_KINDS[best.kind].item, 0, 0), grip);
       buzz(grip, 0.3, 30);
       blip(500, 800, 0.06, 0.25, 'sine');
@@ -1082,6 +1087,7 @@
     // Runs every frame on desktop: what are we looking at, and where would the held thing go?
     function updateDesktopAim() {
       desktop.hover = null; desktop.placeAt = null; desktop.catHover = false; desktop.chopTarget = null; desktop.bush = null;
+      desktop.farm = null; desktop.shearTarget = null;
       let text = '';
       if (renderer.xr.isPresenting || document.pointerLockElement !== renderer.domElement) {
         actionLabel.textContent = '';
@@ -1105,18 +1111,24 @@
           }
         }
         const bushHit = hit && hit.distance <= REACH && hit.object.userData.berryKind ? hit.object.userData.bushes[hit.instanceId] : null;
+        const farmHit = !g && hit && hit.distance <= 3.2 ? interactTarget(hit.object) : null;
         if (g) { desktop.hover = g; text = 'Klik: oppakken'; }
+        else if (farmHit) { desktop.farm = farmHit; text = farmHit.label(); }
         else if (bushHit) {
           desktop.bush = bushHit;
           text = bushHit.berries.some(b => b.ripe) ? `Klik: ${ITEMS[BUSH_KINDS[bushHit.kind].item].name.toLowerCase()} plukken` : 'Nog geen rijpe bessen';
         }
-        else if ((hit && hit.distance <= PET_REACH && isInside(hit.object, cat.obj)) || aimNearCat(hit)) {
+        else if (!(cat.deadT > 0) && (hit && hit.distance <= PET_REACH && isInside(hit.object, cat.obj) || aimNearCat(hit))) {
           desktop.catHover = true;
           text = desktop.petting ? 'Prrrr…' : 'Muisknop vasthouden: aaien';
         }
       } else if (held === gun) {
         desktop.ghost.visible = false;
         text = 'Klik: schieten · R: opbergen · Rechtsklik: gooien';
+      } else if (held === scissors) {
+        desktop.ghost.visible = false;
+        desktop.shearTarget = hit && hit.distance <= 3 ? farmAnimals.find(f => f.kind === 'sheep' && !f.dead && isInside(hit.object, f.obj)) : null;
+        text = (desktop.shearTarget ? 'Klik: schaap knippen' : 'Mik op een schaap') + ' · R: opbergen';
       } else if (held === rod) {
         desktop.ghost.visible = false;
         text = (fishing.state === 'none' ? 'Klik: hengel uitwerpen (mik op het water)'
@@ -1143,6 +1155,7 @@
         }
         text = (desktop.placeAt ? 'Klik: neerzetten' : 'Klik: laten vallen') + ' · Rechtsklik: gooien';
       }
+      if (mount && !text) text = mount.kind === 'boat' ? 'WASD: varen · Spatie: uitstappen' : 'WASD: rijden · Shift: galopperen · Spatie: afstappen';
       actionLabel.textContent = text;
     }
 
@@ -1154,6 +1167,7 @@
         if (held === axe) desktopChop();
         else if (held === gun) { raycaster.setFromCamera(CENTER, camera); shoot(raycaster.ray.origin, raycaster.ray.direction, null); }
         else if (held === rod) fishAction(camera);
+        else if (held === scissors) { if (desktop.shearTarget) shear(desktop.shearTarget); }
         else if (held && held.food) eat(held);
         else if (held) desktopLetGo(desktop.placeAt ? 'place' : 'drop');
         else if (desktop.hover) desktopPickUp(desktop.hover);
@@ -1162,6 +1176,7 @@
           if (!inventory.includes(null) && !inventory.some(e => isStack(e) && e.type === item && e.count < MAX_STACK)) toast('Je inventory zit vol');
           else if (pickBerry(desktop.bush, raycaster.ray.origin)) { addToInventory(item, 1); toast('+1 ' + ITEMS[item].name); blip(500, 800, 0.06, 0.25, 'sine'); }
         }
+        else if (desktop.farm) desktop.farm.run(camera);
         else if (desktop.catHover) desktop.petting = true;
       } else if (e.button === 2 && held) {
         desktopLetGo('throw');
@@ -1333,6 +1348,7 @@
     };
     function placeCatHome() {
       cat.at = cat.target = 'frontR'; cat.state = 'idle'; cat.timer = 2; cat.sit = 1; cat.petTimer = 0;
+      cat.deadT = 0; cat.obj.rotation.z = 0; cat.obj.visible = true;
       cat.obj.position.set(WP.frontR[0], 0, WP.frontR[1]);
       cat.heading = Math.PI; cat.obj.rotation.y = cat.heading;
     }
@@ -1376,6 +1392,13 @@
     }
 
     function updateCat(dt) {
+      if (cat.deadT > 0) {                       // shot: lies still, comes back home after a while
+        cat.deadT -= dt;
+        cat.obj.rotation.z = Math.PI / 2; cat.obj.position.y = 0.1;
+        cat.obj.visible = cat.deadT > 10;
+        if (cat.deadT <= 0) placeCatHome();
+        return;
+      }
       const hands = handsOnCat();
       const pettedNow = hands.length > 0 || (desktop.petting && desktop.catHover);
       if (pettedNow) cat.petTimer = 1.5; else cat.petTimer = Math.max(0, cat.petTimer - dt);
@@ -1944,7 +1967,13 @@
       for (const a of animals) if (a.kind !== 'bear' && a.state !== 'dead' && a.state !== 'gone' && Math.hypot(a.x - origin.x, a.z - origin.z) < 30) {
         a.state = 'flee'; a.timer = 6; a.fleeFrom = { x: origin.x, z: origin.z };
       }
-      if (hit) { const a = animalOf(hit.object); if (a) hurtAnimal(a); }
+      const soft = softTarget(origin, dir, hit ? hit.distance : 80);   // small/fast animals: birds, ducks, fish, hedgehogs
+      if (soft) { soft.kill(); pos.setXYZ(1, soft.p.x, soft.p.y, soft.p.z); pos.needsUpdate = true; }
+      else if (hit) {
+        const a = animalOf(hit.object);
+        if (a) hurtAnimal(a);
+        else shootables.find(s => s.owns(hit.object))?.hit();
+      }
     }
     function updateShots(dt) {
       shotCooldown = Math.max(0, shotCooldown - dt);
@@ -2021,7 +2050,7 @@
     const houseNoGo = new THREE.Box3(new THREE.Vector3(left - 1.2, 0, back - 1.2), new THREE.Vector3(right + 1.2, 3, front + 1.2));
     const inForest = (x, z) => x < CITY.x0 - 10 && x > BOUNDS.x0 + 3 && z > BOUNDS.z0 + 3 && z < BOUNDS.z1 - 3 &&
                                Math.hypot(x, z + 4) < 52 && Math.hypot(x - H.x, z - H.z) > 9 && !inMarket(x, z, 4) &&
-                               riverDist(x, z) > RIVER.w + 0.6 && !nearBridgePath(x, z);
+                               riverDist(x, z) > RIVER.w + 0.6 && !nearBridgePath(x, z) && !inFarm(x, z, 4);
     function randomForestSpot(awayFrom, minDist) {
       for (let i = 0; i < 200; i++) {
         const a = arand() * Math.PI * 2, r = 12 + arand() * 38, x = Math.cos(a) * r, z = Math.sin(a) * r - 4;
@@ -2329,6 +2358,7 @@
     }
     function eat(g) {
       hunger = Math.min(100, hunger + g.food);
+      if (g.heal && lives < MAX_LIVES) { lives = Math.min(MAX_LIVES, lives + g.heal); toast('+1 leven'); }
       for (let i = 0; i < 3; i++) setTimeout(() => blip(300 + Math.random() * 200, 150, 0.08, 0.4, 'square'), i * 150);
       if (g.held && g.held !== camera) buzz(g.held, 0.3, 60);
       removeGrabbable(g);
@@ -2411,6 +2441,30 @@
       blueberry:  { name: 'Bosbessen', food: 6, height: 0.04, build: () => berryBunch(0x34418f, 0.014) },
       fish:       { name: 'Vis', food: 25, height: 0.09, build: () => fishItem(0x8f9c8a) },
       cookedfish: { name: 'Gebakken vis', food: 55, height: 0.09, build: () => fishItem(0xb07a3e) },
+      milk:     { name: 'Melk', food: 15, height: 0.2, build() {
+                    const g = new THREE.Group();
+                    g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.16, 10), lam(0xf6f6f0)), 0, 0.08, 0),
+                          at(new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.035, 0.03, 10), lam(0xf6f6f0)), 0, 0.175, 0),
+                          at(new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 10), lam(0x2a6fd0)), 0, 0.2, 0));
+                    return g; } },
+      wool:     { name: 'Wol', height: 0.16, build() {
+                    const g = new THREE.Group(), m = lam(0xf0ece2);
+                    for (const [x, y, z, r] of [[0, 0.07, 0, 0.08], [0.06, 0.06, 0.03, 0.06], [-0.05, 0.07, -0.03, 0.06], [0, 0.12, 0, 0.05]])
+                      g.add(at(new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), m), x, y, z));
+                    return g; } },
+      medicine: { name: 'Medicijn', food: 1, heal: 1, height: 0.06, build() {
+                    const g = new THREE.Group();
+                    g.add(at(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 0.08), lam(0xf4f4f4)), 0, 0.03, 0),
+                          at(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.004, 0.018), lam(0xd02020)), 0, 0.062, 0),
+                          at(new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.004, 0.06), lam(0xd02020)), 0, 0.062, 0));
+                    return g; } },
+      icecream: { name: 'IJsje', food: 10, height: 0.17, build() {
+                    const g = new THREE.Group(), cone = at(new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.11, 10), lam(0xd9a45a)), 0, 0.055, 0);
+                    cone.rotation.x = Math.PI;
+                    g.add(cone, at(new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), lam(0xf2b8c8)), 0, 0.125, 0));
+                    return g; } },
+      waffle:   { name: 'Wafel', food: 15, height: 0.03, build() {
+                    const g = new THREE.Group(); g.add(at(new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.025, 0.1), lam(0xe0a845)), 0, 0.0125, 0)); return g; } },
       sausage: { name: 'Worst', food: 35, height: 0.05, build() {
                    const g = new THREE.Group(), m = at(new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.14, 4, 8), lam(0x8b3a2a)), 0, 0.025, 0);
                    m.rotation.z = Math.PI / 2; g.add(m); return g; } },
@@ -2419,7 +2473,7 @@
       const spec = ITEMS[type], obj = spec.build();
       obj.position.set(x, supportHeight(x, z, maxY), z);
       const g = makeGrabbable(obj, spec.height);
-      Object.assign(g, { name: spec.name, type, stack: true, food: spec.food || 0, armed: true });
+      Object.assign(g, { name: spec.name, type, stack: true, food: spec.food || 0, heal: spec.heal || 0, armed: true });
       return g;
     }
 
@@ -2548,6 +2602,8 @@
     makeShop('Bakker', 0xc77d2e, 30, 5.2, [buy('bread', 3), buy('pie', 8)]);
     makeShop('Fruit & kaas', 0x4f9a3c, 36.5, 5.2, [buy('apple', 1), buy('cheese', 4), sell('blackberry', 1, true)]);
     makeShop('Grill', 0xb8382c, 43, 5.2, [buy('sausage', 4), cookOf('meat', 'cooked'), cookOf('fish', 'cookedfish')]);
+    makeShop('IJssalon', 0xe07aa8, 17.5, 5.2, [buy('icecream', 2), buy('waffle', 3)]);
+    makeShop('Apotheek', 0x2f9a6a, 23.5, 5.2, [buy('medicine', 15)]);
     makeShop('Visboer', 0x2e6f9e, 26, 14.8, [sell('fish', 3), sell('fish', 3, true), buy('fish', 4)]);
     makeShop('Houthandel', 0x7a5530, 32, 14.8, [sell('wood', 2), sell('wood', 2, true)]);
     makeShop('Slager', 0x9c2a3a, 40, 14.8, [sell('meat', 3), sell('meat', 3, true), buy('meat', 5)]);
@@ -2901,6 +2957,7 @@
           }
           _bp.copy(b.pos);
         }
+        if (!b.dead) (b.cur ||= new THREE.Vector3()).copy(_bp);
         tmp.position.copy(_bp); tmp.rotation.set(pitch, yaw, roll, 'YXZ'); tmp.scale.setScalar(scale); tmp.updateMatrix();
         birdMeshes[0].setMatrixAt(i, tmp.matrix);
         birdMeshes[1].setMatrixAt(i, _m.multiplyMatrices(tmp.matrix, _rz.makeRotationZ(flap)));
@@ -2971,6 +3028,368 @@
         h.obj.scale.set(curl ? 1.05 : 1, curl ? 0.85 : 1, curl ? 0.8 : 1);
       }
     }
+
+    // ---------- Shooting small and fast animals: point targets along the bullet ----------
+    const _sv = new THREE.Vector3();
+    function softTarget(o, d, maxT) {
+      let best = null, bt = maxT + 0.3;
+      const consider = (p, r, kill) => {
+        _sv.subVectors(p, o);
+        const t = _sv.dot(d);
+        if (t < 0.5 || t > bt) return;
+        if (_sv.addScaledVector(d, -t).length() < r) { bt = t; best = { p: p.clone(), kill }; }
+      };
+      for (const b of skyBirds) if (!b.dead && b.cur && (b.kind !== 'bush' || b.state === 'fly')) consider(b.cur, b.kind === 'eagle' ? 1.4 : 0.5, () => killBird(b));
+      for (const dk of ducks) if (dk.dead == null) consider(_hv.copy(dk.obj.position).setY(dk.obj.position.y + 0.12), 0.4, () => killDuck(dk));
+      for (const h of hedgehogs) if (h.dead == null) consider(_hv.copy(h.obj.position).setY(h.obj.position.y + 0.1), 0.32, () => killHedgehog(h));
+      for (const f of fishes) if (f.hidden <= 0) {
+        const [x, z] = fishPos(f);
+        consider(_hv.set(x, Math.max(WATER_Y - 0.28, groundAt(x, z) + 0.08), z), 0.35, () => { f.hidden = 40; makeItem('fish', x, z); splash(0.5); });
+      }
+      return best;
+    }
+    function killBird(b) { b.dead = { t: 0, vel: new THREE.Vector3(0, -1, 0), meat: false }; blip(3000, 1500, 0.15, 0.2, 'triangle'); }
+    function killDuck(d) {
+      d.dead = 0; blip(600, 300, 0.25, 0.3, 'square');
+      const x = riverX(d.z), side = x < -14 ? -1 : 1;          // the meat washes up on the bank
+      spawnMeat(x + side * (RIVER.w + 0.8), d.z);
+    }
+    function killHedgehog(h) { h.dead = 0; spawnMeat(h.x + 0.3, h.z); blip(900, 500, 0.2, 0.2, 'triangle'); }
+    const shootables = [];                       // big animals hit by the bullet ray: { owns(obj), hit() }
+    shootables.push({ owns: o => !(cat.deadT > 0) && isInside(o, cat.obj), hit() {
+      cat.deadT = 30; purring = false; purrVol.gain.setTargetAtTime(0, actx.currentTime, 0.05); blip(1200, 600, 0.3, 0.3, 'triangle');
+    } });
+    // dead birds, ducks and hedgehogs: fall, lie still, then come back somewhere
+    {
+      const upd = updateSkyBirds;
+      updateSkyBirds = function (dt, head) {
+        upd(dt, head);
+        let changed = false;
+        skyBirds.forEach((b, i) => {
+          if (!b.dead) return;
+          const dd = b.dead;
+          dd.t += dt;
+          const gy = groundAt(b.cur.x, b.cur.z) + 0.04;
+          if (b.cur.y > gy) { dd.vel.y -= 9.81 * dt; b.cur.addScaledVector(dd.vel, dt); if (b.cur.y < gy) b.cur.y = gy; }
+          else if (!dd.meat) { dd.meat = true; spawnMeat(b.cur.x, b.cur.z); }
+          tmp.position.copy(b.cur); tmp.rotation.set(0, i, Math.PI); tmp.scale.setScalar(dd.t > 15 ? 0 : b.s); tmp.updateMatrix();
+          birdMeshes[0].setMatrixAt(i, tmp.matrix); birdMeshes[1].setMatrixAt(i, tmp.matrix); birdMeshes[2].setMatrixAt(i, tmp.matrix);
+          changed = true;
+          if (dd.t > 60) { b.dead = null; if (b.kind === 'bush') { b.state = 'gone'; b.timer = 1; } }
+        });
+        if (changed) birdMeshes.forEach(m => (m.instanceMatrix.needsUpdate = true));
+      };
+    }
+
+    // ---------- The farm: fence, barn, cows (milk), sheep (wool), a horse to ride ----------
+    {
+      const fenceWood = lam(0xa98a64);
+      const rail = (x0, z0, x1, z1) => {
+        const len = Math.hypot(x1 - x0, z1 - z0), cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
+        for (const y of [0.5, 1.0]) box(alongX ? len : 0.07, 0.07, alongX ? 0.07 : len, cx, y, cz, fenceWood, y === 1.0);
+        for (let k = 0; k <= Math.round(len / 2); k++) {
+          const t = k / Math.max(1, Math.round(len / 2));
+          box(0.1, 1.15, 0.1, x0 + (x1 - x0) * t, 0.575, z0 + (z1 - z0) * t, fenceWood, false);
+        }
+      };
+      rail(FARM.x0, FARM.z0, FARM.gate - 1.1, FARM.z0); rail(FARM.gate + 1.1, FARM.z0, FARM.x1, FARM.z0);   // gate in the middle
+      rail(FARM.x0, FARM.z1, FARM.x1, FARM.z1); rail(FARM.x0, FARM.z0, FARM.x0, FARM.z1); rail(FARM.x1, FARM.z0, FARM.x1, FARM.z1);
+      const path = new THREE.Mesh(new THREE.PlaneGeometry(1.4, FARM.z0 - ROAD_Z), mat.path);
+      path.rotation.x = -Math.PI / 2; path.position.set(FARM.gate, 0.006, (FARM.z0 + ROAD_Z) / 2 + 1);
+      scene.add(path);
+      // barn
+      const red = lam(0x9b2d20), white = lam(0xeeeeea);
+      box(5, 3.2, 5, 17.8, 1.6, 34.5, red);
+      box(0.06, 2.4, 2.6, 15.27, 1.2, 34.5, lam(0x6e2016), false);
+      for (const [w, h, d, x, y, z] of [[0.07, 2.5, 0.12, 15.25, 1.25, 33.2], [0.07, 2.5, 0.12, 15.25, 1.25, 35.8], [0.07, 0.12, 2.7, 15.25, 2.45, 34.5]])
+        box(w, h, d, x, y, z, white, false);
+      const roof = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 2.9, 5.4, 3, 1, false), lam(0x4a4a4e));
+      roof.rotation.z = Math.PI / 2; roof.rotation.x = Math.PI / 2; roof.scale.set(1, 1, 0.55); roof.position.set(17.8, 3.6, 34.5);
+      scene.add(roof);
+      const hay = lam(0xd8b850);
+      surface(box(1.1, 0.5, 0.6, 13.8, 0.25, 36.6, hay));
+      box(1.1, 0.5, 0.6, 13.8, 0.25, 35.8, hay);
+      box(1.6, 0.4, 0.5, 6.5, 0.2, 22, lam(0x7a7f86));                // water trough
+    }
+    // scissors for the sheep, on a hay bale by the barn
+    const scissorsObj = new THREE.Group();
+    {
+      const steel = lam(0xc8ccd2), grip = lam(0xd03030);
+      for (const sx of [-1, 1]) {
+        const blade = at(new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.006, 0.11), steel), sx * 0.008, 0.006, -0.06);
+        blade.rotation.y = sx * 0.12;
+        const ring = at(new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.006, 6, 12), grip), sx * 0.022, 0.006, 0.03);
+        ring.rotation.x = Math.PI / 2;
+        scissorsObj.add(blade, ring);
+      }
+    }
+    scissorsObj.position.set(13.8, 0.51, 36.6);
+    const scissors = makeGrabbable(scissorsObj, 0.015);
+    scissors.name = 'Schaar';
+    scissors.home = { position: scissorsObj.position.clone(), quaternion: scissorsObj.quaternion.clone() };
+
+    function buildFarmAnimal(kind) {
+      const root = new THREE.Group(), parts = [];
+      let legW, legH, legPos, legColor, wool = null;
+      if (kind === 'cow') {
+        const w = 0xf2f0ea, b = 0x1e1e1e, pink = 0xe8a8a0;
+        parts.push(coloredBox(0.62, 0.62, 1.4, 0, 0.95, 0, w), coloredBox(0.63, 0.35, 0.4, 0, 1.05, 0.25, b), coloredBox(0.63, 0.3, 0.3, 0, 0.9, -0.4, b),
+                   coloredBox(0.32, 0.34, 0.42, 0, 1.15, 0.85, w), coloredBox(0.27, 0.18, 0.12, 0, 1.06, 1.08, pink),
+                   coloredBox(0.04, 0.12, 0.04, -0.12, 1.36, 0.8, 0xe6dcc0), coloredBox(0.04, 0.12, 0.04, 0.12, 1.36, 0.8, 0xe6dcc0),
+                   coloredBox(0.12, 0.06, 0.08, -0.2, 1.25, 0.78, b), coloredBox(0.12, 0.06, 0.08, 0.2, 1.25, 0.78, b),
+                   coloredBox(0.05, 0.05, 0.02, -0.1, 1.2, 1.065, b), coloredBox(0.05, 0.05, 0.02, 0.1, 1.2, 1.065, b),
+                   coloredBox(0.26, 0.14, 0.26, 0, 0.58, -0.25, pink), coloredBox(0.04, 0.5, 0.04, 0, 0.8, -0.72, w));
+        legW = 0.13; legH = 0.65; legPos = [[-0.2, 0.5], [0.2, 0.5], [-0.2, -0.5], [0.2, -0.5]]; legColor = 0xe8e4dc;
+      } else if (kind === 'sheep') {
+        const dark = 0x1e1a18;
+        parts.push(coloredBox(0.34, 0.34, 0.66, 0, 0.62, 0, 0xd9c7b0), coloredBox(0.2, 0.22, 0.28, 0, 0.78, 0.44, dark),
+                   coloredBox(0.1, 0.04, 0.06, -0.13, 0.84, 0.4, dark), coloredBox(0.1, 0.04, 0.06, 0.13, 0.84, 0.4, dark));
+        wool = new THREE.Mesh(mergeGeometries([[0, 0.66, 0.05, 0.3], [0, 0.68, -0.2, 0.28], [0.12, 0.62, 0.2, 0.22], [-0.12, 0.62, 0.2, 0.22], [0, 0.82, 0, 0.22]]
+          .map(([x, y, z, r]) => { const g = new THREE.SphereGeometry(r, 9, 7); g.translate(x, y, z); return g; })), lam(0xf0ece2));
+        root.add(wool);
+        legW = 0.07; legH = 0.45; legPos = [[-0.11, 0.22], [0.11, 0.22], [-0.11, -0.22], [0.11, -0.22]]; legColor = 0x1e1a18;
+      } else {
+        const fur = 0x7a4a2a, dark = 0x2a1a10;
+        parts.push(coloredBox(0.5, 0.58, 1.5, 0, 1.3, 0, fur), coloredBox(0.26, 0.7, 0.32, 0, 1.75, 0.72, fur, -0.5),
+                   coloredBox(0.24, 0.26, 0.55, 0, 2.05, 1.0, fur), coloredBox(0.06, 0.5, 0.36, 0, 1.92, 0.66, dark, -0.5),
+                   coloredBox(0.05, 0.12, 0.05, -0.08, 2.24, 0.82, fur), coloredBox(0.05, 0.12, 0.05, 0.08, 2.24, 0.82, fur),
+                   coloredBox(0.1, 0.55, 0.1, 0, 1.15, -0.8, dark, 0.35),
+                   coloredBox(0.54, 0.08, 0.55, 0, 1.62, 0.05, 0x6a1f1f), coloredBox(0.56, 0.3, 0.06, 0, 1.45, 0.05, 0x6a1f1f));
+        legW = 0.12; legH = 0.98; legPos = [[-0.17, 0.55], [0.17, 0.55], [-0.17, -0.55], [0.17, -0.55]]; legColor = dark;
+      }
+      root.add(new THREE.Mesh(mergeGeometries(parts), animalMat));
+      const legGeo = coloredBox(legW, legH, legW, 0, -legH / 2, 0, legColor);
+      const legs = legPos.map(([x, z]) => { const l = new THREE.Mesh(legGeo, animalMat); l.position.set(x, legH, z); root.add(l); return l; });
+      return { root, legs, wool };
+    }
+    const UDDER = V(0, 0.55, -0.25), SADDLE = V(0, 1.66, 0.05);
+    const FARM_SPEC = { cow: { r: 0.6, walk: 0.35, meat: 3, side: 0.4 }, sheep: { r: 0.35, walk: 0.45, meat: 2, side: 0.25 }, horse: { r: 0.6, walk: 0.7, meat: 2, side: 0.4 } };
+    const farmAnimals = [];
+    for (const [kind, x, z] of [['cow', 8, 26], ['cow', 11, 31], ['sheep', 15, 24], ['sheep', 17, 27], ['sheep', 13.5, 28.5], ['horse', 7.5, 34]]) {
+      const { root, legs, wool } = buildFarmAnimal(kind);
+      scene.add(root);
+      const f = { kind, obj: root, legs, wool, home: [x, z], r: FARM_SPEC[kind].r, x, z, off: false };
+      farmAnimals.push(f); circleColliders.push(f);
+      shootables.push({ owns: o => !f.dead && isInside(o, f.obj), hit: () => killFarmAnimal(f) });
+    }
+    const horse = farmAnimals.find(f => f.kind === 'horse');
+    function placeFarmAnimal(f) {
+      Object.assign(f, { x: f.home[0], z: f.home[1], heading: Math.random() * 6.28, target: null, wait: 1 + Math.random() * 4, phase: 0,
+                         dead: null, off: false, milkAt: 0, shornUntil: 0, sound: 5 + Math.random() * 20 });
+      f.obj.visible = true; f.obj.rotation.set(0, f.heading, 0);
+      if (f.wool) f.wool.visible = true;
+    }
+    farmAnimals.forEach(placeFarmAnimal);
+    function killFarmAnimal(f) {
+      if (mount && mount.ref === f) dismount();
+      f.dead = 0; f.off = true;
+      blip(f.kind === 'sheep' ? 500 : 200, f.kind === 'sheep' ? 300 : 100, 0.4, 0.5, 'sawtooth');
+    }
+    const moo = () => { blip(150, 115, 1.1, 0.35, 'sawtooth'); };
+    const baa = () => { blip(430, 380, 0.5, 0.2, 'square'); setTimeout(() => blip(420, 370, 0.3, 0.15, 'square'), 80); };
+    const neigh = () => { blip(900, 500, 0.7, 0.2, 'sawtooth'); };
+    const farmSound = f => (f.kind === 'cow' ? moo : f.kind === 'sheep' ? baa : neigh)();
+
+    function milk(cow, holder) {
+      const now = performance.now() / 1000;
+      if (now < cow.milkAt) { toast('Deze koe is net gemolken'); return; }
+      cow.milkAt = now + 60;
+      moo();
+      for (let i = 0; i < 3; i++) setTimeout(() => splash(0.15), i * 160);
+      if (holder && holder !== camera) { giveTo(makeItem('milk', 0, 0), holder); buzz(holder, 0.4, 60); }
+      else if (addToInventory('milk', 1)) toast('+1 Melk');
+      else { makeItem('milk', cow.x + 0.8, cow.z); toast('Inventory vol: de melk staat naast de koe'); }
+    }
+    function shear(sheep) {
+      const now = performance.now() / 1000;
+      if (now < sheep.shornUntil) { toast('Dit schaap is al geknipt'); return; }
+      sheep.shornUntil = now + 120; sheep.wool.visible = false;
+      baa();
+      for (let i = 0; i < 4; i++) setTimeout(() => blip(4000, 2500, 0.05, 0.15, 'square'), i * 110);   // snip snip
+      const n = addToInventory('wool', 2);
+      if (n < 2) makeItem('wool', sheep.x + 0.6, sheep.z);
+      toast('+2 Wol');
+    }
+    function tryShear(grip) {
+      scissors.obj.getWorldPosition(_p);
+      const sheep = farmAnimals.find(f => f.kind === 'sheep' && !f.dead && _p.distanceTo(_hv.set(f.x, groundAt(f.x, f.z) + 0.65, f.z)) < 0.7);
+      if (sheep) { shear(sheep); buzz(grip, 0.5, 80); }
+    }
+    // what an empty hand (VR grip) or a click (desktop) does with farm animals and the boat
+    function interactTarget(o) {
+      for (const f of farmAnimals) {
+        if (f.dead || !isInside(o, f.obj)) continue;
+        if (f.kind === 'cow') return { label: () => 'Klik: melken', run: h => milk(f, h) };
+        if (f.kind === 'sheep') return { label: () => 'Pak de schaar (bij de schuur) om te knippen', run: () => toast('Je hebt de schaar nodig: die ligt op de hooibaal bij de schuur') };
+        if (f.kind === 'horse' && !mount) return { label: () => 'Klik: op het paard stappen', run: () => mountHorse() };
+      }
+      if (!mount && isInside(o, boatObj)) return { label: () => 'Klik: in de boot stappen', run: () => board() };
+      return null;
+    }
+    const _hp = new THREE.Vector3();
+    function handInteract(grip) {
+      grip.getWorldPosition(_hp);
+      for (const f of farmAnimals) {
+        if (f.dead) continue;
+        if (f.kind === 'cow' && f.obj.localToWorld(_p.copy(UDDER)).distanceTo(_hp) < 0.35) { milk(f, grip); return; }
+        if (f.kind === 'sheep' && _hp.distanceTo(_hv.set(f.x, groundAt(f.x, f.z) + 0.65, f.z)) < 0.55) { toast('Pak de schaar om te knippen'); return; }
+        if (f.kind === 'horse' && !mount && f.obj.localToWorld(_p.copy(SADDLE)).distanceTo(_hp) < 0.7) { mountHorse(); return; }
+      }
+      if (!mount && Math.hypot(_hp.x - boatState.x, _hp.z - boatState.z) < 1.4 && _hp.y < WATER_Y + 1.4) board();
+    }
+
+    function updateFarm(dt, head) {
+      for (const f of farmAnimals) {
+        const spec = FARM_SPEC[f.kind];
+        const g = groundAt(f.x, f.z);
+        if (f.dead != null) {
+          f.dead += dt;
+          f.obj.rotation.z = Math.min(Math.PI / 2, f.dead * 3);
+          f.obj.position.y = g + Math.sin(f.obj.rotation.z) * spec.side;
+          if (f.dead > 1 && !f.meatDone) { f.meatDone = true; for (let m = 0; m < spec.meat; m++) spawnMeat(f.x + (m - 1) * 0.5, f.z + 0.6); }
+          if (f.dead > 16) f.obj.visible = false;
+          if (f.dead > 90) { f.meatDone = false; f.obj.rotation.z = 0; placeFarmAnimal(f); }
+          continue;
+        }
+        if (f.wool && !f.wool.visible && performance.now() / 1000 > f.shornUntil) f.wool.visible = true;   // the wool grew back
+        if (mount && mount.ref === f) continue;            // the horse you ride is moved by updateRide
+        const dp = Math.hypot(head.x - f.x, head.z - f.z);
+        f.sound -= dt;
+        if (f.sound <= 0) { f.sound = 12 + Math.random() * 25; if (dp < 25) farmSound(f); }
+        let moving = false;
+        if (f.wait > 0) f.wait -= dt;
+        else {
+          if (!f.target) {
+            const a = Math.random() * Math.PI * 2, r = 1 + Math.random() * 4;
+            f.target = [f.x + Math.cos(a) * r, f.z + Math.sin(a) * r];
+          }
+          let [tx, tz] = f.target;
+          if (inFarm(f.x, f.z)) { tx = THREE.MathUtils.clamp(tx, FARM.x0 + 0.9, FARM.x1 - 0.9); tz = THREE.MathUtils.clamp(tz, FARM.z0 + 0.9, FARM.z1 - 0.9); }
+          if (tx > 14.6 && tz > 31.3) tx = 14;                // not into the barn
+          const dx = tx - f.x, dz = tz - f.z, d = Math.hypot(dx, dz);
+          if (d < 0.2 || dp < 1.3) { f.target = null; f.wait = 2 + Math.random() * 6; }
+          else {
+            const want = Math.atan2(dx, dz), diff = Math.atan2(Math.sin(want - f.heading), Math.cos(want - f.heading));
+            f.heading += THREE.MathUtils.clamp(diff, -1.5 * dt, 1.5 * dt);
+            const step = spec.walk * dt * Math.max(0, Math.cos(diff));
+            f.x += Math.sin(f.heading) * step; f.z += Math.cos(f.heading) * step; f.phase += step * 5; moving = step > 0;
+          }
+        }
+        f.obj.position.set(f.x, groundAt(f.x, f.z), f.z);
+        f.obj.rotation.set(0, f.heading, 0);
+        const swing = moving ? Math.sin(f.phase) * 0.35 : 0;
+        f.legs.forEach((l, i) => (l.rotation.x = (i === 0 || i === 3) ? swing : -swing));
+      }
+    }
+
+    // ---------- A rowing boat on the river ----------
+    const boatObj = new THREE.Group();
+    const oars = [];
+    {
+      const wood = lam(0x8a5a32), inner = lam(0x6e4626);
+      const add = (w, h, d, x, y, z, m) => { const b = at(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m), x, y, z); boatObj.add(b); return b; };
+      add(1.0, 0.08, 2.4, 0, 0.04, 0, inner);
+      for (const sx of [-1, 1]) add(0.07, 0.36, 2.4, sx * 0.5, 0.2, 0, wood);
+      add(1.0, 0.36, 0.07, 0, 0.2, -1.2, wood);
+      const bow = add(0.72, 0.36, 0.07, 0, 0.2, 1.33, wood);
+      for (const sx of [-1, 1]) { const s = add(0.07, 0.36, 0.42, sx * 0.43, 0.2, 1.25, wood); s.rotation.y = -sx * 0.55; }
+      add(0.94, 0.05, 0.3, 0, 0.27, 0.15, wood); add(0.94, 0.05, 0.3, 0, 0.27, -0.85, wood);
+      for (const sx of [-1, 1]) {
+        const pivot = new THREE.Group(); pivot.position.set(sx * 0.52, 0.38, 0.15);
+        const shaft = at(new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.035, 0.035), lam(0xb08a5a)), sx * 0.55, 0, 0);
+        const blade = at(new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.012, 0.14), lam(0xb08a5a)), sx * 1.15, 0, 0);
+        pivot.add(shaft, blade); pivot.rotation.z = -sx * 0.35;
+        boatObj.add(pivot); oars.push({ pivot, sx });
+      }
+    }
+    scene.add(boatObj);
+    const boatState = { x: 0, z: 0, heading: 0 };
+    function parkBoat() {
+      boatState.z = BRIDGE_Z + 6; boatState.x = riverX(boatState.z) + 1.0; boatState.heading = 0;
+      boatObj.position.set(boatState.x, WATER_Y - 0.02, boatState.z); boatObj.rotation.set(0, 0, 0);
+    }
+    parkBoat();
+
+    // ---------- Riding the horse / sitting in the boat ----------
+    let mount = null;                            // { kind: 'horse' | 'boat', ref, heading, row }
+    const SEAT_DROP = 0.6, SADDLE_UP = 0.8;
+    function moveHeadTo(x, z) { camera.getWorldPosition(head); dolly.position.x += x - head.x; dolly.position.z += z - head.z; }
+    function mountHorse() {
+      if (camera.userData.held) desktopLetGo('drop');
+      mount = { kind: 'horse', ref: horse, heading: horse.heading, row: 0 };
+      horse.off = true;
+      moveHeadTo(horse.x, horse.z);
+      dolly.position.y = groundAt(horse.x, horse.z) + SADDLE_UP;
+      player.vy = 0; player.support = null; jumpBuffer = 0;
+      neigh(); toast('Spatie / A: afstappen');
+    }
+    function board() {
+      if (camera.userData.held) desktopLetGo('drop');
+      mount = { kind: 'boat', ref: boatState, heading: boatState.heading, row: 0 };
+      moveHeadTo(boatState.x, boatState.z);
+      dolly.position.y = WATER_Y + 0.1 - SEAT_DROP;
+      player.vy = 0; player.support = null; jumpBuffer = 0;
+      splash(0.4); toast('Spatie / A: uitstappen');
+    }
+    function dismount() {
+      const m = mount; if (!m) return;
+      mount = null;
+      camera.getWorldPosition(head);
+      if (m.kind === 'horse') {
+        horse.off = false; horse.heading = m.heading; horse.wait = 3; horse.target = null;
+        const sx = Math.cos(m.heading), sz = -Math.sin(m.heading);          // step off to the left side
+        moveHeadTo(head.x + sx * 1.1, head.z + sz * 1.1);
+      } else {
+        const side = Math.sign(head.x - riverX(head.z)) || 1;
+        moveHeadTo(riverX(head.z) + side * (RIVER.w + 1.1), head.z);
+      }
+      camera.getWorldPosition(head);
+      dolly.position.y = groundAt(head.x, head.z);
+      player.vy = 0;
+    }
+    function updateRide(dt, move) {
+      camera.getWorldPosition(head);
+      if (jumpBuffer > 0) { jumpBuffer = 0; dismount(); return; }
+      const m = mount, moving = move.lengthSq() > 0.01;
+      if (moving) {
+        const want = Math.atan2(move.x, move.z), diff = Math.atan2(Math.sin(want - m.heading), Math.cos(want - m.heading));
+        m.heading += THREE.MathUtils.clamp(diff, -2.5 * dt, 2.5 * dt);
+      }
+      const t = performance.now() / 1000;
+      if (m.kind === 'boat') {
+        let z = THREE.MathUtils.clamp(head.z, -52, 52);
+        if (Math.abs(z - BRIDGE_Z) < 1.6) z = boatState.z;                   // the bridge is too low to pass under
+        const lim = RIVER.w - 0.75, off = THREE.MathUtils.clamp(head.x - riverX(z), -lim, lim), x = riverX(z) + off;
+        moveHeadTo(x, z);
+        const dist = Math.hypot(x - boatState.x, z - boatState.z);
+        boatState.x = x; boatState.z = z; boatState.heading = m.heading;
+        dolly.position.y = WATER_Y + 0.1 - SEAT_DROP;
+        boatObj.position.set(x, WATER_Y - 0.02 + Math.sin(t * 1.7) * 0.012, z);
+        boatObj.rotation.set(Math.sin(t * 1.3) * 0.015, m.heading, Math.sin(t * 1.1) * 0.02);
+        if (dist > 0.001) {
+          m.row += dt * 4;
+          if (Math.sin(m.row) > 0.97 && !m.splashed) { m.splashed = true; splash(0.15); } else if (Math.sin(m.row) < 0) m.splashed = false;
+        }
+        for (const o of oars) { o.pivot.rotation.y = o.sx * Math.sin(m.row) * 0.5; o.pivot.rotation.z = -o.sx * (0.3 + Math.cos(m.row) * 0.12); }
+      } else {
+        const h = m.ref, g = groundAt(head.x, head.z);
+        const dist = Math.hypot(head.x - h.x, head.z - h.z);
+        h.x = head.x; h.z = head.z; h.heading = m.heading; h.phase += dist * 2.2;
+        dolly.position.y = g + SADDLE_UP;
+        h.obj.position.set(h.x, g, h.z);
+        h.obj.rotation.set(0, m.heading, 0);
+        const fast = dist / dt > 5, swing = dist > 0.001 ? Math.sin(h.phase) * (fast ? 0.7 : 0.4) : 0;
+        h.legs.forEach((l, i) => (l.rotation.x = (i === 0 || i === 3) ? swing : -swing));
+        if (fast && Math.sin(h.phase * 0.5) > 0.98) blip(120, 60, 0.05, 0.25, 'square');   // hooves
+      }
+    }
+    function resetFarm() {
+      if (mount) dismount();
+      farmAnimals.forEach(f => { f.meatDone = false; f.obj.rotation.z = 0; placeFarmAnimal(f); });
+      parkBoat();
+    }
+    // farm shop at the gate
+    makeShop('Boerderijwinkel', 0x6a8a2a, 7.5, 17.6, [sell('milk', 3), sell('wool', 5, true), buy('milk', 4)]);
 
     // ---------- Menu (desktop: M, VR: A) ----------
     // The Quest menu (≡) button is reserved by the system and never reaches WebXR pages, so A opens this menu.
@@ -3072,6 +3491,7 @@
         if (menuOpen) return;
         if (ctrl.userData.shop) { useOffer(ctrl.userData.shop); buzz(grips[i], 0.4, 40); return; }
         if (grips[i].userData.held === rod) { fishAction(grips[i]); return; }
+        if (grips[i].userData.held === scissors) { tryShear(grips[i]); return; }
         if (grips[i].userData.held === gun) shootFromGun(grips[i]);
       });
       dolly.add(ctrl);
@@ -3121,6 +3541,7 @@
       resetAnimals();
       resetBushes();
       stopFishing();
+      resetFarm();
       dolly.position.set(0, 0, 4);
       dolly.rotation.set(0, 0, 0);
       player.vy = 0; player.support = null;
@@ -3206,7 +3627,8 @@
           toast('Au, doornen!');
         }
       }
-      if (dolly.position.y < -0.05 && riverDist(head.x, head.z) < RIVER.w) speed *= 0.5;   // wading through the river
+      if (dolly.position.y < -0.05 && riverDist(head.x, head.z) < RIVER.w && !mount) speed *= 0.5;   // wading through the river
+      if (mount) speed = mount.kind === 'horse' ? (speed > 2 ? 8 : 4) : (speed > 2 ? 3 : 2);
       dolly.position.addScaledVector(move, speed * dt);
 
       // Collide using the head position (also handles physically walking in room-scale VR)
@@ -3216,6 +3638,7 @@
       dolly.position.x += fixed.x - head.x;
       dolly.position.z += fixed.z - head.z;
 
+      if (mount) { updateRide(dt, move); return; }   // on the horse / in the boat: no jumping, A/Space gets off
       updateJump(dt, fixed.x, fixed.z);
     }
 
@@ -3314,6 +3737,7 @@
       updateDucks(dt, head);
       updateSkyBirds(dt, head);
       updateHedgehogs(dt, head);
+      updateFarm(dt, head);
       updateShops();
       candleLight.intensity = 1.1 + Math.sin(performance.now() * 0.013) * 0.1 + Math.random() * 0.15;
       renderer.render(scene, camera);
