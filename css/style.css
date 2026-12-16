@@ -1,0 +1,39 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; }
+#hint {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  color: #fff; background: rgba(0,0,0,.55); padding: 18px 24px; border-radius: 10px;
+  text-align: center; line-height: 1.45; pointer-events: none; font-size: 13px;
+  max-width: min(720px, 90vw); max-height: 70vh; overflow: hidden;
+}
+#hint b { font-size: 18px; }
+#crosshair { position: fixed; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px;
+  background: #fff; border-radius: 50%; opacity: .7; display: none; pointer-events: none; }
+#menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 10;
+  display: flex; flex-direction: column; gap: 10px; min-width: 240px; padding: 20px 24px;
+  background: rgba(20, 28, 20, .88); color: #fff; border-radius: 12px; text-align: center; }
+#menu[hidden] { display: none; }
+#menu b { font-size: 18px; margin-bottom: 4px; }
+#menu button { font: inherit; font-size: 15px; padding: 10px; border: 0; border-radius: 8px;
+  background: #3f6a3a; color: #fff; cursor: pointer; }
+#menu button:hover { background: #558a4e; }
+#hotbar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); display: flex; gap: 6px;
+  pointer-events: none; font-size: 13px; color: #fff; }
+#status { position: fixed; left: 14px; top: 12px; color: #fff; font-size: 13px; pointer-events: none;
+  text-shadow: 0 1px 3px #000; }
+#coins { color: #ffd34d; font-weight: bold; font-size: 15px; margin-top: 4px; }
+#toast { position: fixed; left: 50%; top: 38%; transform: translateX(-50%); background: rgba(0, 0, 0, .65); color: #fff;
+  padding: 8px 16px; border-radius: 8px; font-size: 15px; pointer-events: none; opacity: 0; transition: opacity .3s; }
+#toast.show { opacity: 1; }
+#hearts { font-size: 22px; letter-spacing: 2px; color: #e23b3b; }
+#status .bar { width: 150px; height: 10px; margin: 4px 0 2px; background: rgba(0, 0, 0, .45); border-radius: 5px; overflow: hidden; }
+#hunger { height: 100%; width: 100%; background: #e0a030; transition: width .3s; }
+#dead { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(90, 0, 0, .75); color: #fff; font-size: 40px; font-weight: bold; z-index: 20; pointer-events: none; }
+#dead small { font-size: 16px; font-weight: normal; margin-top: 8px; }
+#dead[hidden] { display: none; }
+#hotbar span { background: rgba(0, 0, 0, .5); padding: 6px 10px; border-radius: 6px; min-width: 60px; text-align: center; }
+#hotbar span.key { min-width: 0; background: rgba(0, 0, 0, .3); }
+#hotbar[hidden] { display: none; }
+#action { position: fixed; left: 50%; top: calc(50% + 22px); transform: translateX(-50%);
+  color: #fff; font-size: 13px; text-shadow: 0 1px 3px #000; pointer-events: none; white-space: nowrap; }
+  
